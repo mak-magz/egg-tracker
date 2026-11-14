@@ -12,6 +12,11 @@ import { hasInvalidClientTextChar, hasVisibleClientTextChar, normalizeClientPhon
 import { computeLineTotal } from '../../shared/utils/price'
 import { toFarmSizes } from '../../core/repositories/tenants'
 import { normalizeMutationForRpc } from '../../core/utils/sync-payload'
+import {
+  resolveSyncEntityRef,
+  resolveSyncRejectionDescriptor,
+  SYNC_MUTATION_META,
+} from '../../shared/constants/sync-errors'
 
 export interface RpcErrorShape {
   code: string
@@ -62,222 +67,200 @@ function generateUuid(): string {
 }
 
 function sanitizeSyncRejection(m: { id: string, type: string, payload: any, occurredAt: string }, err: any) {
-  const p = m.payload || {}
-  let entityRef = 'unknown'
-
-  if (['create_order', 'update_order', 'set_order_status', 'cancel_order', 'close_order', 'deliver_order'].includes(m.type)) {
-    const id = p.p_order_id || p.orderId || p.id
-    entityRef = id ? `order:${id}` : 'order:unknown'
-  }
-  else if (['create_sale', 'update_sale', 'void_sale'].includes(m.type)) {
-    const id = p.p_sale_id || p.saleId || p.id
-    entityRef = id ? `sale:${id}` : 'sale:unknown'
-  }
-  else if (['log_production', 'replace_production_day', 'delete_production_day'].includes(m.type)) {
-    const day = p.p_day || p.day || p.date || p.producedOn
-    entityRef = day ? `day:${day}` : 'day:unknown'
-  }
-  else if (['add_size', 'rename_size', 'archive_size', 'restore_size', 'reorder_sizes'].includes(m.type)) {
-    const id = p.p_size_id || p.sizeId || p.id
-    entityRef = id ? `size:${id}` : 'size:unknown'
-  }
-  else if (['add_client', 'update_client', 'archive_client', 'restore_client'].includes(m.type)) {
-    const id = p.p_client_id || p.clientId || p.id
-    entityRef = id ? `client:${id}` : 'client:unknown'
-  }
-  else if (m.type === 'update_farm_settings') {
-    entityRef = 'farm:default'
-  }
-
+  const entityRef = resolveSyncEntityRef(m.type, m.payload)
   const code = String((err as any)?.code || '')
-  let errorCode = 'conflict'
-  let reason: string | null = null
-  let errorMessage = 'Mutation rejected by server validation.'
-
-  if (code === 'TM037') {
-    errorCode = 'conflict'
-    reason = 'insufficient_stock'
-    errorMessage = 'Insufficient stock on hand to fulfill this sale.'
-  }
-  else if (code === 'TM020') {
-    errorCode = 'conflict'
-    reason = 'duplicate_name'
-    errorMessage = 'A client with this name already exists.'
-  }
-  else if (code === 'TM009') {
-    errorCode = 'conflict'
-    reason = 'duplicate_name'
-    errorMessage = 'An egg size with this name already exists.'
-  }
-  else if (code === 'TM022') {
-    errorCode = 'conflict'
-    reason = 'client_changed'
-    errorMessage = 'Client details were updated on another device.'
-  }
-  else if (code === 'TM036') {
-    errorCode = 'conflict'
-    reason = 'sale_changed'
-    errorMessage = 'Sale record was updated on another device.'
-  }
-  else if (code === 'TM043') {
-    errorCode = 'conflict'
-    reason = 'already_voided'
-    errorMessage = 'This sale has already been voided.'
-  }
-  else if (code === 'TM045') {
-    errorCode = 'conflict'
-    reason = 'order_changed'
-    errorMessage = 'Order was updated on another device.'
-  }
-  else if (code === 'TM046') {
-    errorCode = 'conflict'
-    reason = 'order_closed'
-    errorMessage = 'Order has already been closed or cancelled.'
-  }
-  else if (code === 'TM047' || code === 'TM049') {
-    errorCode = 'conflict'
-    reason = 'has_delivery'
-    errorMessage = 'Order cannot be altered because deliveries have been recorded.'
-  }
-  else if (code === 'TM048') {
-    errorCode = 'conflict'
-    reason = 'not_partial'
-    errorMessage = 'Order is not in partially fulfilled state.'
-  }
-  else if (code === 'TM050') {
-    errorCode = 'conflict'
-    reason = 'over_delivery'
-    errorMessage = 'Delivery eggs exceed the remaining quantity on the order.'
-  }
-  else if (code === 'TM051' || code === 'TM053') {
-    errorCode = 'conflict'
-    reason = 'sale_locked'
-    errorMessage = 'Linked delivery or order record is locked.'
-  }
-  else if (code === 'TM052') {
-    errorCode = 'conflict'
-    reason = 'not_on_order'
-    errorMessage = 'Egg size is not part of this order.'
-  }
-  else if (code === 'TM055') {
-    errorCode = 'conflict'
-    reason = 'date_conflict'
-    errorMessage = 'Delivery date cannot be earlier than the order date.'
-  }
-  else if (['TM011', 'TM023', 'TM027', 'TM044'].includes(code)) {
-    errorCode = 'not_found'
-    reason = 'not_found'
-    errorMessage = 'Referenced record was not found.'
-  }
-  else if (code === 'TM001') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_size'
-    errorMessage = 'Selected egg size was not found or has been archived.'
-  }
-  else if (code === 'TM002') {
-    errorCode = 'validation_failed'
-    reason = 'future_date'
-    errorMessage = 'Date cannot be in the future.'
-  }
-  else if (code === 'TM003') {
-    errorCode = 'not_found'
-    reason = 'not_found'
-    errorMessage = 'No production record exists for that date.'
-  }
-  else if (code === 'TM004') {
-    errorCode = 'validation_failed'
-    reason = 'empty_entry'
-    errorMessage = 'Enter at least one tray, loose egg, or reject.'
-  }
-  else if (code === 'TM007') {
-    errorCode = 'validation_failed'
-    reason = 'quantity_out_of_range'
-    errorMessage = 'Entered egg quantity exceeds the allowed limit.'
-  }
-  else if (code === 'TM008') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_name'
-    errorMessage = 'Egg size name is invalid or too long.'
-  }
-  else if (code === 'TM010') {
-    errorCode = 'conflict'
-    reason = 'last_active_size'
-    errorMessage = 'A farm must keep at least one active egg size.'
-  }
-  else if (code === 'TM012') {
-    errorCode = 'conflict'
-    reason = 'archived_size'
-    errorMessage = 'Archived egg size cannot be modified.'
-  }
-  else if (code === 'TM014') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_reorder'
-    errorMessage = 'Egg size sort order list is invalid or incomplete.'
-  }
-  else if (code === 'TM015') {
-    errorCode = 'conflict'
-    reason = 'limit_reached'
-    errorMessage = 'Maximum number of egg sizes for this farm has been reached.'
-  }
-  else if (code === 'TM017') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_name'
-    errorMessage = 'Client name is required and must be within allowed length.'
-  }
-  else if (code === 'TM018') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_phone'
-    errorMessage = 'Client phone number format or length is invalid.'
-  }
-  else if (code === 'TM019') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_price'
-    errorMessage = 'Default price must be above 0 and within valid decimals.'
-  }
-  else if (code === 'TM021') {
-    errorCode = 'conflict'
-    reason = 'limit_reached'
-    errorMessage = 'Maximum number of active clients for this farm has been reached.'
-  }
-  else if (code === 'TM028') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_line_count'
-    errorMessage = 'A sale or order must have between 1 and 20 lines.'
-  }
-  else if (code === 'TM029') {
-    errorCode = 'validation_failed'
-    reason = 'duplicate_size'
-    errorMessage = 'An egg size cannot appear more than once.'
-  }
-  else if (code === 'TM030') {
-    errorCode = 'validation_failed'
-    reason = 'eggs_out_of_range'
-    errorMessage = 'Egg count per line must be between 1 and 100,000.'
-  }
-  else if (code === 'TM031') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_price'
-    errorMessage = 'Price per tray must be above 0 and within valid decimals.'
-  }
-  else if (code === 'TM032') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_client'
-    errorMessage = 'A delivery requires an active client.'
-  }
-  else if (code === 'TM033') {
-    errorCode = 'validation_failed'
-    reason = 'invalid_size'
-    errorMessage = 'Selected egg size on line was not found or has been archived.'
-  }
-  else if (code.startsWith('TM00') || ['TM017', 'TM018', 'TM019', 'TM028', 'TM029', 'TM030', 'TM031', 'TM032', 'TM033'].includes(code)) {
-    errorCode = 'validation_failed'
-    reason = 'validation_failed'
-    errorMessage = 'Input validation failed.'
-  }
-
+  const descriptor = resolveSyncRejectionDescriptor(code)
   const domainCode = /^TM\d{3}$/.test(code) ? code : undefined
 
-  return { entityRef, errorCode, reason, errorMessage, domainCode }
+  return {
+    entityRef,
+    errorCode: descriptor.errorCode,
+    reason: descriptor.reason,
+    errorMessage: descriptor.errorMessage,
+    domainCode,
+  }
+}
+
+interface LwwCheckTarget {
+  table: any
+  getId: (payload: any) => string | undefined
+}
+
+const LWW_MUTATION_TARGETS: Readonly<Record<string, LwwCheckTarget>> = {
+  update_client: {
+    table: schema.clients,
+    getId: p => p?.clientId || p?.id,
+  },
+  update_order: {
+    table: schema.orders,
+    getId: p => p?.orderId || p?.id,
+  },
+  rename_size: {
+    table: schema.sizes,
+    getId: p => p?.sizeId || p?.id,
+  },
+}
+
+async function checkLwwConflict(
+  db: BaseSQLiteDatabase<'async', any, typeof schema>,
+  mutationType: string,
+  payload: any,
+  occurredAt: string,
+): Promise<boolean> {
+  const target = LWW_MUTATION_TARGETS[mutationType]
+  if (!target) return false
+
+  const id = target.getId(payload)
+  if (!id) return false
+
+  const [existing] = await db
+    .select({ updatedAt: target.table.updatedAt })
+    .from(target.table)
+    .where(eq(target.table.id, id))
+
+  return Boolean(existing && existing.updatedAt > occurredAt)
+}
+
+interface ChangeLogEntry {
+  entityType: string
+  entityId: string
+  action: 'insert' | 'update' | 'delete'
+  logPayload: Record<string, unknown>
+}
+
+async function buildChangeLogEntry(
+  db: BaseSQLiteDatabase<'async', any, typeof schema>,
+  m: { id: string, type: string, payload: any, occurredAt: string },
+  rpcArgs: any,
+  rpcResult: any,
+): Promise<ChangeLogEntry> {
+  const entityType = SYNC_MUTATION_META[m.type]?.entityType ?? 'farm_settings'
+
+  switch (entityType) {
+    case 'farm_settings': {
+      return {
+        entityType: 'farm_settings',
+        entityId: 'default',
+        action: 'update',
+        logPayload: { op: m.type, ...rpcResult },
+      }
+    }
+    case 'sizes': {
+      const action: 'insert' | 'update' = m.type === 'add_size' ? 'insert' : 'update'
+      if (m.type === 'reorder_sizes') {
+        const activeSizes = await db
+          .select()
+          .from(schema.sizes)
+          .where(isNull(schema.sizes.archivedAt))
+          .orderBy(asc(schema.sizes.sortOrder))
+        return {
+          entityType: 'sizes',
+          entityId: 'reorder',
+          action,
+          logPayload: {
+            op: m.type,
+            sizeIds: rpcArgs.p_size_ids,
+            orders: activeSizes.map(s => ({ id: s.id, sortOrder: s.sortOrder })),
+          },
+        }
+      }
+      const sizeId = rpcResult?.changedId || rpcArgs.p_size_id || m.payload?.id
+      const [sRow] = await db.select().from(schema.sizes).where(eq(schema.sizes.id, sizeId))
+      return {
+        entityType: 'sizes',
+        entityId: sizeId,
+        action,
+        logPayload: { op: m.type, ...(sRow ?? { id: sizeId }) },
+      }
+    }
+    case 'production': {
+      if (m.type === 'delete_production_day') {
+        const entityId = (rpcArgs.p_day as string) || (m.payload?.day as string)
+        return {
+          entityType: 'production',
+          entityId,
+          action: 'delete',
+          logPayload: { op: m.type, date: entityId },
+        }
+      }
+      const entityId = rpcResult?.day?.date || (rpcArgs.p_day as string)
+      return {
+        entityType: 'production',
+        entityId,
+        action: m.type === 'log_production' ? 'insert' : 'update',
+        logPayload: { op: m.type, ...(rpcResult?.day ?? { date: entityId }) },
+      }
+    }
+    case 'clients': {
+      const entityId = rpcResult?.clientId || rpcArgs.p_client_id || m.payload?.id
+      const [cRow] = await db.select().from(schema.clients).where(eq(schema.clients.id, entityId))
+      return {
+        entityType: 'clients',
+        entityId,
+        action: m.type === 'add_client' ? 'insert' : 'update',
+        logPayload: { op: m.type, ...(cRow ?? { id: entityId }) },
+      }
+    }
+    case 'sales': {
+      const entityId = rpcResult?.sale?.id || rpcArgs.p_sale_id || m.payload?.id
+      return {
+        entityType: 'sales',
+        entityId,
+        action: m.type === 'create_sale' ? 'insert' : 'update',
+        logPayload: { op: m.type, ...(rpcResult?.sale ?? {}), order: rpcResult?.order ?? null },
+      }
+    }
+    case 'orders': {
+      const entityId = rpcResult?.order?.id || rpcArgs.p_order_id || m.payload?.id
+      return {
+        entityType: 'orders',
+        entityId,
+        action: m.type === 'create_order' ? 'insert' : 'update',
+        logPayload: { op: m.type, ...(rpcResult?.order ?? {}), sale: rpcResult?.sale ?? null },
+      }
+    }
+  }
+}
+
+async function resolvePriorSyncRejection(
+  db: BaseSQLiteDatabase<'async', any, typeof schema>,
+  mutationId: string,
+): Promise<void> {
+  try {
+    await db
+      .update(schema.syncRejections)
+      .set({ resolvedAt: new Date().toISOString() })
+      .where(and(eq(schema.syncRejections.mutationId, mutationId), isNull(schema.syncRejections.resolvedAt)))
+  }
+  catch {
+    // sync_rejections table may not exist in pre-v3 SQLite databases
+  }
+}
+
+async function recordSyncRejection(
+  db: BaseSQLiteDatabase<'async', any, typeof schema>,
+  m: { id: string, type: string, payload: any, occurredAt: string },
+  deviceId: string,
+  sanitized: ReturnType<typeof sanitizeSyncRejection>,
+): Promise<void> {
+  try {
+    await db.insert(schema.syncRejections).values({
+      id: generateUuid(),
+      mutationId: m.id,
+      deviceId,
+      mutationType: m.type,
+      entityRef: sanitized.entityRef,
+      errorCode: sanitized.errorCode,
+      reason: sanitized.reason,
+      errorMessage: sanitized.errorMessage,
+      occurredAt: m.occurredAt,
+      rejectedAt: new Date().toISOString(),
+      resolvedAt: null,
+    })
+  }
+  catch {
+    // sync_rejections table may not exist in pre-v3 SQLite databases
+  }
 }
 
 export function createDrizzleBackedClient(
@@ -2095,152 +2078,36 @@ export function createDrizzleBackedClient(
         for (const m of mutations) {
           try {
             // LWW check for Intent Edits
-            if (['update_client', 'update_order', 'rename_size'].includes(m.type)) {
-              if (m.type === 'update_client') {
-                const clientId = (m.payload.clientId || m.payload.id) as string
-                const [existing] = await drizzleDb.select().from(schema.clients).where(eq(schema.clients.id, clientId))
-                if (existing && existing.updatedAt > m.occurredAt) {
-                  results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
-                  continue
-                }
-              }
-              else if (m.type === 'update_order') {
-                const orderId = (m.payload.orderId || m.payload.id) as string
-                const [existing] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
-                if (existing && existing.updatedAt > m.occurredAt) {
-                  results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
-                  continue
-                }
-              }
-              else if (m.type === 'rename_size') {
-                const sizeId = (m.payload.sizeId || m.payload.id) as string
-                const [existing] = await drizzleDb.select().from(schema.sizes).where(eq(schema.sizes.id, sizeId))
-                if (existing && existing.updatedAt > m.occurredAt) {
-                  results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
-                  continue
-                }
-              }
+            if (await checkLwwConflict(drizzleDb, m.type, m.payload, m.occurredAt)) {
+              results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
+              continue
             }
 
             // Execute domain RPC with normalized parameters
             const rpcArgs = normalizeMutationForRpc(m.type, m.payload)
             const rpcResult = await dispatchRpc(m.type, rpcArgs) as any
 
-            // Determine canonical domain entityType, entityId, action, and payload
-            let entityType = 'farm_settings'
-            let entityId = 'default'
-            let action: 'insert' | 'update' | 'delete' = 'update'
-            let logPayload: Record<string, unknown> = { op: m.type }
-
-            if (m.type === 'update_farm_settings') {
-              entityType = 'farm_settings'
-              entityId = 'default'
-              action = 'update'
-              logPayload = { op: m.type, ...rpcResult }
-            }
-            else if (['add_size', 'rename_size', 'archive_size', 'restore_size', 'reorder_sizes'].includes(m.type)) {
-              entityType = 'sizes'
-              action = m.type === 'add_size' ? 'insert' : 'update'
-              if (m.type === 'reorder_sizes') {
-                entityId = 'reorder'
-                const activeSizes = await drizzleDb
-                  .select()
-                  .from(schema.sizes)
-                  .where(isNull(schema.sizes.archivedAt))
-                  .orderBy(asc(schema.sizes.sortOrder))
-                logPayload = {
-                  op: m.type,
-                  sizeIds: rpcArgs.p_size_ids,
-                  orders: activeSizes.map(s => ({ id: s.id, sortOrder: s.sortOrder })),
-                }
-              }
-              else {
-                const sizeId = rpcResult?.changedId || rpcArgs.p_size_id || m.payload?.id
-                entityId = sizeId
-                const [sRow] = await drizzleDb.select().from(schema.sizes).where(eq(schema.sizes.id, sizeId))
-                logPayload = { op: m.type, ...(sRow ?? { id: sizeId }) }
-              }
-            }
-            else if (['log_production', 'replace_production_day', 'delete_production_day'].includes(m.type)) {
-              entityType = 'production'
-              if (m.type === 'delete_production_day') {
-                entityId = (rpcArgs.p_day as string) || (m.payload?.day as string)
-                action = 'delete'
-                logPayload = { op: m.type, date: entityId }
-              }
-              else {
-                entityId = rpcResult?.day?.date || (rpcArgs.p_day as string)
-                action = m.type === 'log_production' ? 'insert' : 'update'
-                logPayload = { op: m.type, ...(rpcResult?.day ?? { date: entityId }) }
-              }
-            }
-            else if (['add_client', 'update_client', 'archive_client', 'restore_client'].includes(m.type)) {
-              entityType = 'clients'
-              entityId = rpcResult?.clientId || rpcArgs.p_client_id || m.payload?.id
-              action = m.type === 'add_client' ? 'insert' : 'update'
-              const [cRow] = await drizzleDb.select().from(schema.clients).where(eq(schema.clients.id, entityId))
-              logPayload = { op: m.type, ...(cRow ?? { id: entityId }) }
-            }
-            else if (['create_sale', 'update_sale', 'void_sale'].includes(m.type)) {
-              entityType = 'sales'
-              entityId = rpcResult?.sale?.id || rpcArgs.p_sale_id || m.payload?.id
-              action = m.type === 'create_sale' ? 'insert' : 'update'
-              logPayload = { op: m.type, ...(rpcResult?.sale ?? {}), order: rpcResult?.order ?? null }
-            }
-            else if (['create_order', 'update_order', 'set_order_status', 'cancel_order', 'close_order', 'deliver_order'].includes(m.type)) {
-              entityType = 'orders'
-              entityId = rpcResult?.order?.id || rpcArgs.p_order_id || m.payload?.id
-              action = m.type === 'create_order' ? 'insert' : 'update'
-              logPayload = { op: m.type, ...(rpcResult?.order ?? {}), sale: rpcResult?.sale ?? null }
-            }
+            const entry = await buildChangeLogEntry(drizzleDb, m, rpcArgs, rpcResult)
 
             // Append canonical entry to change_log
             await drizzleDb.insert(schema.changeLog).values({
-              entityType,
-              entityId,
-              action,
+              entityType: entry.entityType,
+              entityId: entry.entityId,
+              action: entry.action,
               deviceId,
               occurredAt: m.occurredAt,
-              data: JSON.stringify(logPayload),
+              data: JSON.stringify(entry.logPayload),
             })
 
             const [newLog] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
             curVersion = newLog?.version ?? (curVersion + 1)
             results.push({ id: m.id, status: 'applied', version: curVersion })
 
-            // Mark any prior unresolved sync_rejections row for this retried mutation as resolved
-            try {
-              await drizzleDb
-                .update(schema.syncRejections)
-                .set({ resolvedAt: new Date().toISOString() })
-                .where(and(eq(schema.syncRejections.mutationId, m.id), isNull(schema.syncRejections.resolvedAt)))
-            }
-            catch {
-              // sync_rejections table may not exist in pre-v3 SQLite databases
-            }
+            await resolvePriorSyncRejection(drizzleDb, m.id)
           }
           catch (err: any) {
             const sanitized = sanitizeSyncRejection(m, err)
-            const now = new Date().toISOString()
-
-            try {
-              await drizzleDb.insert(schema.syncRejections).values({
-                id: generateUuid(),
-                mutationId: m.id,
-                deviceId,
-                mutationType: m.type,
-                entityRef: sanitized.entityRef,
-                errorCode: sanitized.errorCode,
-                reason: sanitized.reason,
-                errorMessage: sanitized.errorMessage,
-                occurredAt: m.occurredAt,
-                rejectedAt: now,
-                resolvedAt: null,
-              })
-            }
-            catch {
-              // sync_rejections table may not exist in pre-v3 SQLite databases
-            }
+            await recordSyncRejection(drizzleDb, m, deviceId, sanitized)
 
             results.push({
               id: m.id,

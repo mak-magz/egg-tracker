@@ -5,8 +5,9 @@ import { recordAdminAuditLog } from './admin-audit'
 import { apiError } from '../utils/errors'
 import { mapWithConcurrency } from '../utils/concurrency'
 import type { AdminSyncIssueItem, AdminSyncTelemetryItem } from '../../shared/types/api'
+import { SYNC_REJECTION_DEFAULT } from '../../shared/constants/sync-errors'
 
-const PII_KEYS = new Set(['name', 'phone', 'notes', 'clientName', 'clientPhone'])
+const PII_KEYS = new Set(['name', 'phone', 'notes', 'clientName', 'clientPhone', 'client_name', 'client_phone'])
 
 function scrubPii(obj: unknown): unknown {
   if (Array.isArray(obj)) return obj.map(scrubPii)
@@ -200,7 +201,7 @@ export async function getTenantSyncIssues(tenantId: string): Promise<{ issues: A
       entityRef: String(r.entity_ref),
       errorCode: String(r.error_code),
       reason: r.reason ? String(r.reason) : null,
-      error: String(r.error_message || 'Mutation rejected by server validation.'),
+      error: String(r.error_message || SYNC_REJECTION_DEFAULT.errorMessage),
       occurredAt: String(r.occurred_at),
       rejectedAt: String(r.rejected_at),
       resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
