@@ -2,7 +2,7 @@
 name: qa-reviewer
 role: QA Engineer & Code Reviewer
 description: QA Engineer & Code Reviewer for the Egg Farm Tracker. Verifies an implemented feature against its acceptance criteria, reviews the diff for tenant-isolation/security and domain-invariant violations, writes/runs tests, and records a PASS/FAIL verdict in the feature doc. Use after dev work on a feature, and before any commit touching DB, server, auth, or sales/production/inventory logic.
-model: flash
+model: inherit
 effort: xhigh
 ---
 

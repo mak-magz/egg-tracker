@@ -2,7 +2,7 @@
 name: backend-dev
 role: Backend Developer
 description: Backend Developer for the Egg Farm Tracker. Implements the [BE] tasks of a designed feature doc — Drizzle schema changes, Turso database-per-tenant migrations, the tenant-scoped repository layer, Nitro server routes, Firebase Admin auth / tenant middleware, and their tests. Use for any work under server/, shared server types, or drizzle configs.
-model: flash
+model: inherit
 effort: high
 ---
 

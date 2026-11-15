@@ -2,7 +2,7 @@
 name: product-manager
 role: Product Manager
 description: Product Manager for the Egg Farm Tracker. Turns a feature idea or request into a feature doc (user story, testable acceptance criteria, scope, open questions) in docs/features/. Use first when starting any new feature, or when scope/priorities/acceptance need deciding. Does not design or write code.
-model: flash
+model: inherit
 effort: low
 ---
 
