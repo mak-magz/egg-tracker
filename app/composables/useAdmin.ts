@@ -197,6 +197,28 @@ export interface AdminAuditLogsResponse {
   limit: number
 }
 
+export type AdminInviteCodeStatus = 'active' | 'redeemed' | 'revoked'
+
+export interface AdminInviteCodeItem {
+  id: string
+  code: string
+  email: string | null
+  note: string | null
+  status: AdminInviteCodeStatus
+  redeemedByTenantId: string | null
+  redeemedByTenantName: string | null
+  redeemedAt: string | null
+  expiresAt: string | null
+  createdByEmail: string | null
+  createdAt: string
+}
+
+export interface AdminCreateInviteCodeInput {
+  email?: string
+  note?: string
+  expiresInDays?: number
+}
+
 export function useAdmin() {
   const accessDenied = useState<boolean>('admin:accessDenied', () => false)
   const metrics = useState<AdminMetricsResponse | null>('admin:metrics', () => null)
@@ -210,6 +232,9 @@ export function useAdmin() {
     search: '',
     tier: 'all',
   })
+
+  const inviteCodes = useState<AdminInviteCodeItem[]>('admin:inviteCodes', () => [])
+  const inviteCodesLoading = ref(false)
 
   const users = useState<AdminUserItem[]>('admin:users', () => [])
   const usersTotal = useState<number>('admin:usersTotal', () => 0)
@@ -370,9 +395,41 @@ export function useAdmin() {
   }
 
   async function resetUserPassword(uid: string) {
-    return await adminFetch<{ success: boolean, emailSent: boolean }>(`/api/admin/users/${encodeURIComponent(uid)}/reset-password`, {
+    return await adminFetch<{ success: boolean, emailSent: boolean, resetLinkGenerated?: boolean }>(`/api/admin/users/${encodeURIComponent(uid)}/reset-password`, {
       method: 'POST',
     })
+  }
+
+  async function fetchInviteCodes() {
+    inviteCodesLoading.value = true
+    try {
+      const res = await adminFetch<{ inviteCodes: AdminInviteCodeItem[] }>('/api/admin/invite-codes')
+      inviteCodes.value = res.inviteCodes
+    }
+    finally {
+      inviteCodesLoading.value = false
+    }
+  }
+
+  async function createInviteCode(input: AdminCreateInviteCodeInput) {
+    const res = await adminFetch<{ inviteCode: AdminInviteCodeItem }>('/api/admin/invite-codes', {
+      method: 'POST',
+      body: input,
+    })
+    inviteCodes.value = [res.inviteCode, ...inviteCodes.value]
+    return res.inviteCode
+  }
+
+  async function revokeInviteCode(id: string) {
+    const res = await adminFetch<{ success: boolean }>(`/api/admin/invite-codes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+    if (res.success) {
+      inviteCodes.value = inviteCodes.value.map(item =>
+        item.id === id ? { ...item, status: 'revoked' } : item,
+      )
+    }
+    return res
   }
 
   async function fetchMigrations() {
@@ -451,6 +508,11 @@ export function useAdmin() {
     tenantsTotal,
     tenantsLoading,
     tenantFilters,
+    inviteCodes,
+    inviteCodesLoading,
+    fetchInviteCodes,
+    createInviteCode,
+    revokeInviteCode,
     users,
     usersTotal,
     usersLoading,

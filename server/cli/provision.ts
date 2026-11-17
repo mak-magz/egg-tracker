@@ -414,6 +414,10 @@ async function provisionAdmin(adminAuth: Auth, cmd: AdminCommand) {
 }
 
 async function main(argv: string[]): Promise<number> {
+  if (!process.env.NODE_ENV?.trim()) {
+    process.env.NODE_ENV = 'development'
+  }
+
   const parsed = parseProvisionArgs(argv)
   if (!parsed.ok) {
     console.error(`Error: ${parsed.error}\n\n${USAGE}`)
@@ -427,6 +431,21 @@ async function main(argv: string[]): Promise<number> {
 
   const controlUrl = process.env.NUXT_TURSO_CONTROL_URL?.trim() || 'file:local-control.db'
   await confirmTarget(controlUrl, cmd.yes)
+
+  if (cmd.command === 'invite') {
+    const { createInviteCode } = await import('../repositories/invite-codes')
+    const invite = await createInviteCode({
+      email: cmd.email,
+      note: cmd.note,
+      expiresInDays: cmd.expiresInDays,
+      createdByEmail: 'cli@local',
+    })
+    console.log(`Created invite code: ${invite.code}`)
+    console.log(`  ID: ${invite.id}`)
+    console.log(`  Bound email: ${invite.email ?? 'any'}`)
+    console.log(`  Expires at: ${invite.expiresAt ?? 'never'}`)
+    return 0
+  }
 
   const adminAuth = getFirebaseAdminAuth()
 

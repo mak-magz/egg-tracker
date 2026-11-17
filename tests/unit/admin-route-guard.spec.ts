@@ -44,11 +44,11 @@ describe('Admin Route Guards & Redirection', () => {
     }
   })
 
-  it('classifies /api/admin/* as a cloud route so it bypasses local SQLite worker', () => {
+  it('classifies /api/admin/* and /api/account/* as cloud routes so they bypass local SQLite worker', () => {
     function isCloudRoute(path: string): boolean {
       return (
         path.startsWith('/api/auth/')
-        || path.startsWith('/api/account/upgrade')
+        || path.startsWith('/api/account/')
         || path.startsWith('/api/sync/')
         || path.startsWith('/api/__session')
         || path.startsWith('/api/admin/')
@@ -59,6 +59,9 @@ describe('Admin Route Guards & Redirection', () => {
     expect(isCloudRoute('/api/admin/tenants')).toBe(true)
     expect(isCloudRoute('/api/admin/users')).toBe(true)
     expect(isCloudRoute('/api/admin/migrations')).toBe(true)
+    expect(isCloudRoute('/api/admin/invite-codes')).toBe(true)
+    expect(isCloudRoute('/api/account/upgrade')).toBe(true)
+    expect(isCloudRoute('/api/account/verify-invite')).toBe(true)
     expect(isCloudRoute('/api/production')).toBe(false)
     expect(isCloudRoute('/api/sales')).toBe(false)
     expect(isCloudRoute('/api/orders')).toBe(false)

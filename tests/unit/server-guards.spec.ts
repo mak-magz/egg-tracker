@@ -100,6 +100,7 @@ describe('server guards', () => {
       'server/repositories/admin-migrations.ts',
       'server/repositories/admin-sync.ts',
       'server/repositories/admin-audit.ts',
+      'server/repositories/invite-codes.ts',
     ])
     const allFiles = [...serverFiles, ...walk(join(ROOT, 'app')), ...walk(join(ROOT, 'shared'))]
     const authOffenders = allFiles.filter(f => /['"]firebase-admin/.test(code(f)) && !allowedAuth.has(rel(f)))

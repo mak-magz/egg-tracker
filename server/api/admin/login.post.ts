@@ -1,19 +1,33 @@
 import { getRequestHeader, readBody, setCookie } from 'h3'
-import { defineAdminLoginHandler } from '../../utils/handlers'
-import { getFirebaseAdminAuth } from '../../utils/auth'
-import { apiError } from '../../utils/errors'
+import { z } from 'zod'
 import { recordAdminAuditLog } from '../../repositories/admin-audit'
+import { getFirebaseAdminAuth } from '../../utils/auth'
+import { isProductionEnv } from '../../utils/env'
+import { apiError, zodFields } from '../../utils/errors'
+import { defineAdminLoginHandler } from '../../utils/handlers'
+import { assertRateLimit, getRateLimitClientKey } from '../../utils/rate-limit'
+
+const adminLoginBodySchema = z.object({
+  idToken: z.string().trim().min(1).max(8192).optional(),
+  email: z.string().trim().email().max(320).optional(),
+  password: z.string().min(1).max(1024).optional(),
+})
 
 export default defineAdminLoginHandler(async (event) => {
+  assertRateLimit(getRateLimitClientKey(event, 'admin-login'), 10, 15 * 60 * 1000)
+
   const rawBody = (event as { _body?: Record<string, unknown> })._body ?? (await readBody(event).catch(() => ({})) || {})
-  const body = (typeof rawBody === 'object' && rawBody !== null ? rawBody : {}) as Record<string, unknown>
+  const parsed = adminLoginBodySchema.safeParse(rawBody)
+  if (!parsed.success) {
+    throw apiError(400, 'validation_failed', zodFields(parsed.error, rawBody))
+  }
+
   const authHeader = getRequestHeader(event, 'authorization')
   const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
-  const idToken = typeof body.idToken === 'string' ? body.idToken : bearerToken
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
-  const password = typeof body.password === 'string' ? body.password : undefined
+  const idToken = parsed.data.idToken ?? bearerToken
+  const email = parsed.data.email ? parsed.data.email.trim().toLowerCase() : ''
+  const password = parsed.data.password
 
-  // Check ADMIN_EMAILS
   const adminEmailsRaw = process.env.ADMIN_EMAILS?.trim() || ''
   const adminEmails = adminEmailsRaw
     .split(',')
@@ -23,6 +37,7 @@ export default defineAdminLoginHandler(async (event) => {
   const adminAuth = getFirebaseAdminAuth(event)
   let verifiedEmail: string
   let verifiedUid: string
+  let emailVerified: boolean
   let tokenForCookie: string | null | undefined = idToken
 
   if (idToken) {
@@ -30,6 +45,7 @@ export default defineAdminLoginHandler(async (event) => {
       const decoded = await adminAuth.verifyIdToken(idToken, true)
       verifiedEmail = (decoded.email || '').toLowerCase()
       verifiedUid = decoded.uid
+      emailVerified = decoded.email_verified === true
     }
     catch (err) {
       const code = (err as { code?: string })?.code ?? 'unknown'
@@ -38,13 +54,11 @@ export default defineAdminLoginHandler(async (event) => {
     }
   }
   else if (email && password) {
-    // If raw credentials provided, first check if email is in ADMIN_EMAILS to avoid leaking auth existence
-    if (!adminEmails.includes(email)) {
-      throw apiError(403, 'forbidden')
+    const apiKey = process.env.NUXT_PUBLIC_FIREBASE_API_KEY || (isProductionEnv() ? '' : 'fake-api-key')
+    if (!apiKey) {
+      console.error('[admin:login] Missing NUXT_PUBLIC_FIREBASE_API_KEY')
+      throw apiError(500, 'internal')
     }
-
-    // Authenticate via Firebase REST
-    const apiKey = process.env.NUXT_PUBLIC_FIREBASE_API_KEY || 'fake-api-key'
     const endpoint = process.env.FIREBASE_AUTH_EMULATOR_HOST
       ? `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`
       : `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`
@@ -61,12 +75,17 @@ export default defineAdminLoginHandler(async (event) => {
       }
 
       const data = await res.json() as { idToken?: string, localId?: string, email?: string }
+      if (!data.idToken) {
+        throw apiError(401, 'unauthenticated')
+      }
       tokenForCookie = data.idToken
-      verifiedEmail = (data.email || email).toLowerCase()
-      verifiedUid = data.localId || ''
+      const decoded = await adminAuth.verifyIdToken(data.idToken, true)
+      verifiedEmail = (decoded.email || data.email || email).toLowerCase()
+      verifiedUid = decoded.uid || data.localId || ''
+      emailVerified = decoded.email_verified === true
     }
     catch (e) {
-      if ((e as { statusCode?: number }).statusCode) throw e
+      if ((e as { statusCode?: number }).statusCode === 401) throw e
       throw apiError(401, 'unauthenticated')
     }
   }
@@ -74,13 +93,13 @@ export default defineAdminLoginHandler(async (event) => {
     throw apiError(400, 'validation_failed')
   }
 
-  // Verify email is in ADMIN_EMAILS (never log email allowlists or addresses)
-  if (!verifiedEmail || !adminEmails.includes(verifiedEmail)) {
+  // Uniform 401 unauthenticated for unverified email or non-admin email (prevents email enumeration)
+  if (!emailVerified || !verifiedEmail || !adminEmails.includes(verifiedEmail)) {
     console.warn(`[admin:login] Access denied (configured allowlist count: ${adminEmails.length})`)
-    throw apiError(403, 'forbidden')
+    throw apiError(401, 'unauthenticated')
   }
 
-  // Mint and set 5-day session cookie
+  // Mint and set 5-day session cookie; fail explicitly if session creation fails
   if (tokenForCookie) {
     try {
       const expiresIn = 5 * 24 * 60 * 60 * 1000 // 5 days
@@ -88,17 +107,18 @@ export default defineAdminLoginHandler(async (event) => {
       setCookie(event, '__session', sessionCookie, {
         maxAge: 5 * 24 * 60 * 60,
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: isProductionEnv(),
         path: '/',
         sameSite: 'lax',
       })
     }
-    catch {
-      // Session cookie creation failure shouldn't abort if bearer token is valid
+    catch (err) {
+      const code = (err as { code?: string })?.code ?? 'unknown'
+      console.error('[admin:login] Session cookie creation failed:', code)
+      throw apiError(500, 'internal')
     }
   }
 
-  // Record audit log
   await recordAdminAuditLog({
     operatorEmail: verifiedEmail,
     actionType: 'operator_login',

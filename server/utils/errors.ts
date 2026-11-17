@@ -9,6 +9,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   'validation_failed',
   'not_found',
   'conflict',
+  'rate_limited',
   'internal',
   'bad_request',
 ]
@@ -20,6 +21,7 @@ const STATUS_MESSAGES: Record<ApiErrorCode, string> = {
   validation_failed: 'Bad Request',
   not_found: 'Not Found',
   conflict: 'Conflict',
+  rate_limited: 'Too Many Requests',
   internal: 'Internal Server Error',
   bad_request: 'Bad Request',
 }
@@ -87,6 +89,7 @@ export function toApiError(e: unknown): H3Error<ApiErrorData> {
     if (e.statusCode === 401) return apiError(401, 'unauthenticated')
     if (e.statusCode === 403) return apiError(403, 'forbidden')
     if (e.statusCode === 404) return apiError(404, 'not_found')
+    if (e.statusCode === 429) return apiError(429, 'rate_limited')
   }
   const o = (e ?? {}) as { name?: unknown, code?: unknown }
   console.error('[api] unexpected error', typeof o.name === 'string' ? o.name : 'unknown', typeof o.code === 'string' ? o.code : 'unknown')

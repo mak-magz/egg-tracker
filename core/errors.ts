@@ -7,6 +7,7 @@ export const API_ERROR_CODES: readonly ApiErrorCode[] = [
   'validation_failed',
   'not_found',
   'conflict',
+  'rate_limited',
   'internal',
   'bad_request',
 ]
@@ -18,6 +19,7 @@ export const STATUS_MESSAGES: Record<ApiErrorCode, string> = {
   validation_failed: 'Bad Request',
   not_found: 'Not Found',
   conflict: 'Conflict',
+  rate_limited: 'Too Many Requests',
   internal: 'Internal Server Error',
   bad_request: 'Bad Request',
 }

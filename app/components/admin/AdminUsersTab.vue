@@ -67,14 +67,23 @@ async function handleUnlink(user: AdminUserItem) {
 
 async function handlePasswordReset(user: AdminUserItem) {
   try {
-    await admin.resetUserPassword(user.uid)
-    toast.add({
-      title: `Password reset dispatched to ${user.email}`,
-      color: 'success',
-    })
+    const res = await admin.resetUserPassword(user.uid)
+    if (res.emailSent) {
+      toast.add({
+        title: `Password reset email sent to ${user.email}`,
+        color: 'success',
+      })
+    }
+    else {
+      toast.add({
+        title: `Password reset link generated for ${user.email}`,
+        description: 'No outbound email was sent automatically; deliver the reset link or ask the user to use Forgot Password on sign-in.',
+        color: 'info',
+      })
+    }
   }
   catch {
-    toast.add({ title: 'Failed to send password reset', color: 'error' })
+    toast.add({ title: 'Failed to generate password reset', color: 'error' })
   }
 }
 
@@ -322,7 +331,8 @@ function copyText(text: string) {
                   variant="ghost"
                   size="xs"
                   icon="i-lucide-key-round"
-                  title="Send Password Reset"
+                  title="Reset Password"
+                  aria-label="Reset Password"
                   class="min-h-11 md:min-h-7"
                   @click="handlePasswordReset(user)"
                 />

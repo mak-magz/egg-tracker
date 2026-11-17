@@ -13,6 +13,8 @@ export type AdminActionType
     | 'schema_migration'
     | 'sync_snapshot_reset'
     | 'operator_login'
+    | 'invite_code_create'
+    | 'invite_code_revoke'
 
 export interface RecordAdminAuditEntry {
   operatorEmail: string

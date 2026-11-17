@@ -181,6 +181,9 @@ export async function unlinkUserFromFarm(uid: string, operatorEmail: string) {
     .delete(controlSchema.memberships)
     .where(eq(controlSchema.memberships.id, membership.id))
 
+  const adminAuth = getFirebaseAdminAuth()
+  await adminAuth.revokeRefreshTokens(uid)
+
   await recordAdminAuditLog({
     operatorEmail,
     actionType: 'user_unlink',
@@ -189,7 +192,7 @@ export async function unlinkUserFromFarm(uid: string, operatorEmail: string) {
     details: { tenantId: membership.tenantId, wasSoleMember },
   })
 
-  return { success: true, wasSoleMember }
+  return { success: true, wasSoleMember, sessionsRevoked: true }
 }
 
 export async function sendUserPasswordReset(uid: string, operatorEmail: string) {
@@ -198,15 +201,16 @@ export async function sendUserPasswordReset(uid: string, operatorEmail: string) 
   if (!user.email) throw apiError(400, 'validation_failed')
 
   await adminAuth.generatePasswordResetLink(user.email)
+  await adminAuth.revokeRefreshTokens(uid)
 
   await recordAdminAuditLog({
     operatorEmail,
     actionType: 'user_password_reset',
     targetId: uid,
-    summary: `Triggered password reset link for ${user.email}`,
+    summary: `Generated password reset link and revoked sessions for user ${uid}`,
   })
 
-  return { success: true, emailSent: true }
+  return { success: true, emailSent: false, resetLinkGenerated: true }
 }
 
 export interface AdminRecord {
@@ -272,4 +276,16 @@ export async function upsertAdminUser(
       updatedAt: now,
     })
   }
+}
+
+export async function deactivateAdminUser(userId: string): Promise<void> {
+  await ensureControlDbBootstrapped()
+  const controlDb = getControlDb()
+  await controlDb
+    .update(controlSchema.admins)
+    .set({
+      isActive: 0,
+      updatedAt: new Date().toISOString(),
+    })
+    .where(eq(controlSchema.admins.userId, userId))
 }

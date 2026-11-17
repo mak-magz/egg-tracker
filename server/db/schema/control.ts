@@ -69,6 +69,8 @@ export const adminAuditLogs = sqliteTable(
         'schema_migration',
         'sync_snapshot_reset',
         'operator_login',
+        'invite_code_create',
+        'invite_code_revoke',
       ],
     }).notNull(),
     targetId: text('target_id').notNull(), // Tenant ID or User UID
@@ -82,9 +84,34 @@ export const adminAuditLogs = sqliteTable(
   ],
 )
 
+export const inviteCodes = sqliteTable(
+  'invite_codes',
+  {
+    id: text('id').primaryKey(),
+    code: text('code').notNull(),
+    email: text('email'),
+    note: text('note'),
+    status: text('status', { enum: ['active', 'redeemed', 'revoked'] }).notNull().default('active'),
+    redeemedByTenantId: text('redeemed_by_tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
+    redeemedByUserId: text('redeemed_by_user_id'),
+    redeemedAt: text('redeemed_at'),
+    expiresAt: text('expires_at'),
+    createdByEmail: text('created_by_email').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  table => [
+    uniqueIndex('invite_codes_code_key').on(table.code),
+    index('invite_codes_status_idx').on(table.status),
+    index('invite_codes_created_at_idx').on(table.createdAt),
+  ],
+)
+
 export type ControlTenantRow = typeof tenants.$inferSelect
 export type ControlMembershipRow = typeof memberships.$inferSelect
 export type ControlAdminRow = typeof admins.$inferSelect
 export type NewControlAdminRow = typeof admins.$inferInsert
 export type ControlAdminAuditLogRow = typeof adminAuditLogs.$inferSelect
 export type NewControlAdminAuditLogRow = typeof adminAuditLogs.$inferInsert
+export type ControlInviteCodeRow = typeof inviteCodes.$inferSelect
+export type NewControlInviteCodeRow = typeof inviteCodes.$inferInsert

@@ -14,10 +14,12 @@ describe('Admin Authorization (requireAdmin)', () => {
   const originalAdminEmails = process.env.ADMIN_EMAILS
   let mockAdmins: any[] = []
   let insertedAdmins: any[] = []
+  let updatedAdmins: any[] = []
 
   beforeEach(() => {
     mockAdmins = []
     insertedAdmins = []
+    updatedAdmins = []
     vi.spyOn(tursoDb, 'ensureControlDbBootstrapped').mockResolvedValue(undefined)
     vi.spyOn(tursoDb, 'getControlDb').mockReturnValue({
       select: () => ({
@@ -31,6 +33,14 @@ describe('Admin Authorization (requireAdmin)', () => {
           return Promise.resolve()
         }),
       }),
+      update: () => ({
+        set: (val: any) => ({
+          where: vi.fn().mockImplementation(() => {
+            updatedAdmins.push(val)
+            return Promise.resolve()
+          }),
+        }),
+      }),
     } as any)
   })
 
@@ -39,10 +49,10 @@ describe('Admin Authorization (requireAdmin)', () => {
     vi.restoreAllMocks()
   })
 
-  function makeMockEvent(email: string, userId = 'user-123'): H3Event {
+  function makeMockEvent(email: string, userId = 'user-123', emailVerified = true): H3Event {
     return {
       context: {
-        tamagoAuth: Promise.resolve({ userId, email }),
+        tamagoAuth: Promise.resolve({ userId, email, emailVerified }),
       },
     } as unknown as H3Event
   }
@@ -108,6 +118,27 @@ describe('Admin Authorization (requireAdmin)', () => {
       statusCode: 403,
       data: { code: 'forbidden' },
     })
+  })
+
+  it('throws 403 forbidden when admin user has emailVerified = false', async () => {
+    process.env.ADMIN_EMAILS = 'admin@tamago.farm'
+    mockAdmins = [{ id: 'adm-1', userId: 'user-123', email: 'admin@tamago.farm', role: 'superadmin', isActive: 1 }]
+    const event = makeMockEvent('admin@tamago.farm', 'user-123', false)
+    await expect(requireAdmin(event)).rejects.toMatchObject({
+      statusCode: 403,
+      data: { code: 'forbidden' },
+    })
+  })
+
+  it('deactivates active admins DB row and throws 403 forbidden when ADMIN_EMAILS excludes the user', async () => {
+    process.env.ADMIN_EMAILS = 'other@tamago.farm'
+    mockAdmins = [{ id: 'adm-1', userId: 'user-123', email: 'admin@tamago.farm', role: 'superadmin', isActive: 1 }]
+    const event = makeMockEvent('admin@tamago.farm', 'user-123', true)
+    await expect(requireAdmin(event)).rejects.toMatchObject({
+      statusCode: 403,
+      data: { code: 'forbidden' },
+    })
+    expect(updatedAdmins.some(u => u.isActive === 0)).toBe(true)
   })
 })
 

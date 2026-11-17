@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/libsql'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import * as controlSchema from './schema/control'
 import * as tenantSchema from './schema/tenant'
+import { isServerlessEnv } from '../utils/env'
 
 export type ControlDrizzleDb = LibSQLDatabase<typeof controlSchema>
 export type TenantDrizzleDb = LibSQLDatabase<typeof tenantSchema>
@@ -27,7 +28,7 @@ let controlBootstrapPromise: Promise<void> | null = null
  */
 export function resolveLibsqlUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim()
-  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY)
+  const isServerless = isServerlessEnv()
   if (isServerless && trimmed.startsWith('file:')) {
     const filePath = trimmed.slice('file:'.length)
     // If relative path (not starting with / or drive letter)
@@ -170,10 +171,27 @@ export async function initControlDbSchema(client: LibSqlClient): Promise<void> {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS invite_codes (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      email TEXT,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      redeemed_by_tenant_id TEXT REFERENCES tenants(id) ON DELETE SET NULL,
+      redeemed_by_user_id TEXT,
+      redeemed_at TEXT,
+      expires_at TEXT,
+      created_by_email TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS admins_user_id_key ON admins (user_id)`,
     `CREATE INDEX IF NOT EXISTS admins_email_idx ON admins (email)`,
     `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_at_idx ON admin_audit_logs (created_at)`,
     `CREATE INDEX IF NOT EXISTS admin_audit_logs_operator_idx ON admin_audit_logs (operator_email)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS invite_codes_code_key ON invite_codes (code)`,
+    `CREATE INDEX IF NOT EXISTS invite_codes_status_idx ON invite_codes (status)`,
+    `CREATE INDEX IF NOT EXISTS invite_codes_created_at_idx ON invite_codes (created_at)`,
   ], 'write'))
 
   try {

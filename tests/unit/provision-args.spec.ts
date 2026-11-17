@@ -133,3 +133,18 @@ describe('isLocalTarget / outcomeMessage / adminOutcomeMessage', () => {
     expect(adminOutcomeMessage('admin@tamago.farm', 'updated')).toBe('Updated operator account for admin@tamago.farm. Custom claims: { admin: true }.')
   })
 })
+
+describe('invite subcommand', () => {
+  it('accepts optional flags and defaults', () => {
+    expect(ok(['invite'])).toEqual({ command: 'invite', email: undefined, note: undefined, expiresInDays: undefined, yes: false })
+    expect(ok(['invite', '--email', 'Owner@Farm.Co', '--note', 'VIP Beta', '--expires-in-days', '30', '--yes']))
+      .toEqual({ command: 'invite', email: 'owner@farm.co', note: 'VIP Beta', expiresInDays: 30, yes: true })
+  })
+
+  it('rejects invalid email or out-of-range expiry days', () => {
+    expect(err(['invite', '--email', 'bad-email'])).toMatch(/not a valid email/)
+    expect(err(['invite', '--expires-in-days', '0'])).toMatch(/between 1 and 365/)
+    expect(err(['invite', '--expires-in-days', '366'])).toMatch(/between 1 and 365/)
+    expect(err(['invite', '--expires-in-days', 'abc'])).toMatch(/between 1 and 365/)
+  })
+})

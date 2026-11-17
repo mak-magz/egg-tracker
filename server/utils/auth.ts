@@ -11,7 +11,8 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth'
 import type { FarmSummary } from '../../shared/types/api'
 import { findMembershipWithFarm } from '../repositories/memberships'
 import type { MembershipWithFarm } from '../repositories/memberships'
-import { findAdminByUserId, upsertAdminUser } from '../repositories/admin-users'
+import { deactivateAdminUser, findAdminByUserId, upsertAdminUser } from '../repositories/admin-users'
+import { isProductionEnv } from './env'
 import { apiError } from './errors'
 
 /**
@@ -77,7 +78,7 @@ export function parseServiceAccountConfig(raw?: string | null): { certInput?: Se
 // Bridge FIREBASE_SERVICE_ACCOUNT into GOOGLE_APPLICATION_CREDENTIALS if omitted,
 // enabling nuxt-vuefire's session cookie minter (/api/__session) to authenticate on Vercel.
 if (typeof process !== 'undefined' && process.env) {
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+  if (isProductionEnv()) {
     delete process.env.FIREBASE_AUTH_EMULATOR_HOST
   }
   if (!process.env.GOOGLE_APPLICATION_CREDENTIALS && process.env.FIREBASE_SERVICE_ACCOUNT) {
@@ -97,6 +98,7 @@ if (typeof process !== 'undefined' && process.env) {
 export interface AuthContext {
   userId: string
   email: string
+  emailVerified: boolean
 }
 
 export interface TenantContext extends AuthContext {
@@ -131,11 +133,11 @@ export function isTransientAuthFailure(error: { status?: number, code?: string, 
 }
 
 function getOrInitAdminApp(event: H3Event): AdminApp {
-  const isProdOrVercel = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)
-  if (isProdOrVercel && process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+  const isProd = isProductionEnv()
+  if (isProd && process.env.FIREBASE_AUTH_EMULATOR_HOST) {
     delete process.env.FIREBASE_AUTH_EMULATOR_HOST
   }
-  if (!isProdOrVercel && !process.env.FIREBASE_SERVICE_ACCOUNT?.trim() && !process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+  if (!isProd && !process.env.FIREBASE_SERVICE_ACCOUNT?.trim() && !process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
     process.env.FIREBASE_AUTH_EMULATOR_HOST ||= '127.0.0.1:9099'
   }
 
@@ -157,10 +159,16 @@ function getOrInitAdminApp(event: H3Event): AdminApp {
     if (existing) return existing
   }
 
-  const projectId = saProjectId
+  const resolvedProjectId = saProjectId
     || process.env.NUXT_PUBLIC_FIREBASE_PROJECT_ID?.trim()
     || process.env.FIREBASE_PROJECT_ID?.trim()
-    || 'demo-no-project'
+
+  if (!resolvedProjectId && isProd) {
+    console.error('[auth] Missing Firebase projectId in production')
+    throw apiError(500, 'internal')
+  }
+
+  const projectId = resolvedProjectId || 'demo-no-project'
 
   if (certInput) {
     return initializeApp({
@@ -207,6 +215,10 @@ function hasServiceAccountCredentials(): boolean {
 }
 
 export async function verifyBearerTokenWithFallback(adminAuth: ReturnType<typeof getAdminAuth>, token: string) {
+  if (isProductionEnv()) {
+    return await adminAuth.verifyIdToken(token, true)
+  }
+
   if (process.env.FIREBASE_AUTH_EMULATOR_HOST) {
     return await adminAuth.verifyIdToken(token, false)
   }
@@ -218,7 +230,7 @@ export async function verifyBearerTokenWithFallback(adminAuth: ReturnType<typeof
   catch (e) {
     const code = (e as { code?: string })?.code ?? ''
     const allowCredentialFallback = code === 'app/invalid-credential'
-      && process.env.NODE_ENV !== 'production'
+      && !isProductionEnv()
       && !hasServiceAccountCredentials()
     if (!TRANSIENT_REVOCATION_FALLBACK_CODES.has(code) && !allowCredentialFallback) {
       throw e
@@ -252,7 +264,11 @@ async function resolveAuth(event: H3Event): Promise<AuthContext | null> {
     }
 
     if (!decoded?.uid) return null
-    return { userId: decoded.uid, email: decoded.email ?? '' }
+    return {
+      userId: decoded.uid,
+      email: decoded.email ?? '',
+      emailVerified: Boolean(decoded.email_verified),
+    }
   }
   catch (e) {
     const code = (e as { code?: string })?.code ?? ''
@@ -305,12 +321,7 @@ export function requireAdmin(event: H3Event): Promise<AdminContext> {
 
   const promise = (async () => {
     const auth = await requireAuth(event)
-    const adminRecord = await findAdminByUserId(auth.userId)
-
-    if (adminRecord) {
-      if (adminRecord.isActive) {
-        return auth
-      }
+    if (auth.emailVerified !== true) {
       throw apiError(403, 'forbidden')
     }
 
@@ -321,6 +332,22 @@ export function requireAdmin(event: H3Event): Promise<AdminContext> {
       .filter(Boolean)
 
     const userEmail = (auth.email || '').toLowerCase()
+    const adminRecord = await findAdminByUserId(auth.userId)
+
+    if (adminEmails.length > 0 && !adminEmails.includes(userEmail)) {
+      if (adminRecord?.isActive) {
+        await deactivateAdminUser(auth.userId)
+      }
+      throw apiError(403, 'forbidden')
+    }
+
+    if (adminRecord) {
+      if (adminRecord.isActive) {
+        return auth
+      }
+      throw apiError(403, 'forbidden')
+    }
+
     if (userEmail && adminEmails.includes(userEmail)) {
       await upsertAdminUser(auth.userId, userEmail, 'superadmin')
       return auth
