@@ -33,5 +33,6 @@ const toaster = computed<AppProps['toaster']>(() => ({
       <NuxtPage />
     </NuxtLayout>
     <ConfirmReplaceLocalDialog />
+    <OpfsLockOverlay />
   </UApp>
 </template>

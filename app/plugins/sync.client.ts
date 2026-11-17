@@ -3,7 +3,7 @@ import { localWorker } from '../local/client'
 import { useTier } from '../composables/useTier'
 import { getLocalDeviceId } from '../utils/device'
 
-export default defineNuxtPlugin(() => {
+export default defineNuxtPlugin(async () => {
   if (typeof window === 'undefined') return
 
   const { isPremium, getAuthToken, isFree } = useTier()
@@ -16,7 +16,7 @@ export default defineNuxtPlugin(() => {
     deviceId,
   })
   syncEngine.setDeviceId(deviceId)
-  void localWorker.setDeviceId(deviceId).catch(() => {})
+  await localWorker.setDeviceId(deviceId).catch(() => {})
 
   function updateSyncForRoute(path: string) {
     if (path.startsWith('/admin') || path.startsWith('/login/admin')) {

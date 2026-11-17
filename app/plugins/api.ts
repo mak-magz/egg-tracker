@@ -37,7 +37,7 @@ export default defineNuxtPlugin((nuxtApp) => {
   function isCloudRoute(path: string): boolean {
     return (
       path.startsWith('/api/auth/')
-      || path.startsWith('/api/account/upgrade')
+      || path.startsWith('/api/account/')
       || path.startsWith('/api/sync/')
       || path.startsWith('/api/__session')
       || path.startsWith('/api/admin/')
@@ -73,6 +73,24 @@ export default defineNuxtPlugin((nuxtApp) => {
     const fetchHandler: any = async (request: any, opts: any = {}) => {
       if (import.meta.client) {
         const path = extractPathname(request)
+        if (path === '/api/me') {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false
+          const tier = await nuxtApp.runWithContext(() => useTier())
+          if (!tier.isFree.value && isOnline) {
+            const existingHeaders = (opts?.headers && typeof opts.headers === 'object') ? opts.headers : {}
+            const hasAuth = 'Authorization' in existingHeaders || 'authorization' in existingHeaders
+            if (hasAuth) {
+              return await baseFetch(request, opts)
+            }
+            const token = await tier.getAuthToken().catch(() => null)
+            if (token) {
+              return await baseFetch(request, {
+                ...opts,
+                headers: { ...existingHeaders, Authorization: `Bearer ${token}` },
+              })
+            }
+          }
+        }
         if (isDataRoute(path)) {
           const result = await localRouter.dispatch(request, opts)
           const method = String(opts?.method || 'GET').toUpperCase()

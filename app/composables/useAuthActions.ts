@@ -3,6 +3,7 @@
 // Errors come back as UI "kinds", never raw.
 import {
   confirmPasswordReset,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -52,8 +53,8 @@ export function useAuthActions() {
   const toast = useToast()
   const { upgradeToPremium, revertToFree } = useTier()
   const { requestLocalReplaceConfirmation } = useLocalReplaceGuard()
-  const onboardedCookie = useCookie('tamago_onboarded', {
-    default: () => 'true',
+  const onboardedCookie = useCookie<string | null>('tamago_onboarded', {
+    default: () => null,
     maxAge: 60 * 60 * 24 * 400,
     sameSite: 'lax',
     path: '/',
@@ -209,13 +210,44 @@ export function useAuthActions() {
     if (expiring.value || signingOut.value) return
     expiring.value = true
     try {
-      const from = router.currentRoute.value.fullPath
+      const currentRoute = router.currentRoute.value
+      const from = currentRoute.fullPath
       await endSessionLocally()
-      await navigateTo(loginLocation(from, true), { replace: true })
+      if (currentRoute.path !== '/login') {
+        await navigateTo(loginLocation(from, true), { replace: true })
+      }
     }
     finally {
       expiring.value = false
     }
+  }
+
+  /** Explicit user-confirmed reset of an owner-locked device on /login. */
+  async function resetLockedLocalData() {
+    syncEngine.stop()
+    await endSessionLocally()
+    await localWorker.clearLocalData()
+    onboardedCookie.value = null
+    if (import.meta.client && typeof document !== 'undefined') {
+      document.cookie = 'tamago_onboarded=; Max-Age=0; path=/; SameSite=Lax'
+    }
+    hint.value = null
+    revertToFree()
+    await navigateTo('/welcome', { replace: true })
+  }
+
+  async function sendVerificationEmail(): Promise<void> {
+    if (!auth?.currentUser) {
+      throw new Error('No authenticated user')
+    }
+    await sendEmailVerification(auth.currentUser)
+  }
+
+  async function refreshVerificationStatus(): Promise<boolean> {
+    if (!auth?.currentUser) return false
+    await auth.currentUser.reload()
+    await auth.currentUser.getIdToken(true)
+    return Boolean(auth.currentUser.emailVerified)
   }
 
   async function requestPasswordReset(email: string): Promise<Result<ResetRequestErrorKind>> {
@@ -272,6 +304,9 @@ export function useAuthActions() {
     signIn,
     signOut,
     handleSessionExpired,
+    resetLockedLocalData,
+    sendVerificationEmail,
+    refreshVerificationStatus,
     requestPasswordReset,
     verifyRecovery,
     updatePassword,

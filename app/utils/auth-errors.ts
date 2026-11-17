@@ -16,17 +16,24 @@ export const AUTH_ERROR_COPY = {
   cancelled: 'Sign-in cancelled. Local farm data was kept on this device.',
   weak_password: 'Couldn\'t save your new password. Try again.',
   session_expired: 'Your session has expired. Please sign in again.',
+  device_locked: 'This device has offline farm data tied to a cloud account. Sign back in to unlock and sync your data, or reset this device to start fresh.',
 } as const
 
 interface ErrorLike {
   name?: unknown
   status?: unknown
+  statusCode?: unknown
   code?: unknown
   message?: unknown
+  data?: unknown
 }
 
 function asErrorLike(e: unknown): ErrorLike | null {
   return typeof e === 'object' && e !== null ? (e as ErrorLike) : null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
 }
 
 /** No response from the server: offline, DNS, CORS, Firebase network failure, or retryable fetch error (status 0). */
@@ -102,4 +109,91 @@ export function mapUpdatePasswordError(e: unknown): UpdatePasswordErrorKind {
  */
 export function mapVerifyRecoveryError(e: unknown): Exclude<VerifyRecoveryResult, 'valid'> {
   return isNetworkError(e) ? 'network' : 'expired'
+}
+
+const GENERIC_HTTP_STATUS_TEXTS = new Set([
+  'bad request',
+  'unauthorized',
+  'forbidden',
+  'not found',
+  'method not allowed',
+  'conflict',
+  'unprocessable entity',
+  'too many requests',
+  'internal server error',
+  'bad gateway',
+  'service unavailable',
+  'gateway timeout',
+])
+
+/**
+ * Maps Firebase Auth and server `$fetch` errors in `UpgradeModal` to safe, user-facing copy.
+ * Never leaks raw `Firebase: ...` SDK strings or ofetch `[POST] "/api/...": 500 ...` messages.
+ */
+export function mapUpgradeError(e: unknown, fallback = 'Upgrade failed. Please try again.'): string {
+  if (isNetworkError(e)) return AUTH_ERROR_COPY.network
+  const err = asErrorLike(e)
+  if (!err) return fallback
+
+  const status = typeof err.statusCode === 'number'
+    ? err.statusCode
+    : (typeof err.status === 'number' ? err.status : undefined)
+  if (status === 502 || status === 503 || status === 504) return AUTH_ERROR_COPY.network
+  if (isRateLimited(err) || status === 429) return AUTH_ERROR_COPY.rate_limited
+  if (status !== undefined && status >= 500) return fallback
+
+  const code = typeof err.code === 'string' ? err.code : ''
+  const message = typeof err.message === 'string' ? err.message : ''
+
+  if (
+    code === 'auth/user-token-expired'
+    || code === 'auth/invalid-user-token'
+    || code === 'auth/invalid-refresh-token'
+    || code === 'INVALID_REFRESH_TOKEN'
+    || message.includes('INVALID_REFRESH_TOKEN')
+  ) {
+    return AUTH_ERROR_COPY.session_expired
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Sign in below to continue.'
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 6 characters.'
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.'
+  }
+  if (FIREBASE_INVALID_CREDENTIALS_CODES.has(code)) {
+    return AUTH_ERROR_COPY.invalid_credentials
+  }
+  if (code.startsWith('auth/')) {
+    return AUTH_ERROR_COPY.unknown
+  }
+
+  const data = asRecord(err.data)
+  const nested = data ? asRecord(data.data) : null
+
+  if (nested && typeof nested.message === 'string' && nested.message.trim().length > 0) {
+    return nested.message.trim()
+  }
+
+  const fields = nested ? asRecord(nested.fields) : null
+  if (fields) {
+    for (const val of Object.values(fields)) {
+      if (typeof val === 'string' && val.trim().length > 0) {
+        return val.trim()
+      }
+    }
+  }
+
+  const topMessage = data && typeof data.message === 'string' ? data.message.trim() : ''
+  if (
+    topMessage.length > 0
+    && data?.error !== true
+    && !GENERIC_HTTP_STATUS_TEXTS.has(topMessage.toLowerCase())
+  ) {
+    return topMessage
+  }
+
+  return fallback
 }
