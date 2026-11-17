@@ -1,8 +1,12 @@
 import { test, expect } from './fixtures'
+import {
+  completeUpgradeModalRegistration,
+  createCleanContext,
+  onboardFreeDevice,
+} from './upgrade-helper'
 
 test.describe('Multi-Browser Sync: Production Duplication Regression', () => {
   test('Device 1 logs 1 tray, upgrades to Cloud; Device 2 logs in and shows strictly 1 tray (not 2 trays)', async ({ browser }) => {
-    // Generate unique user credentials for this test execution
     const timestamp = Date.now()
     const email = `sync-e2e-${timestamp}@example.com`
     const password = 'TestPassword123!'
@@ -11,19 +15,10 @@ test.describe('Multi-Browser Sync: Production Duplication Regression', () => {
     // -----------------------------------------------------------------------------------
     // CONTEXT 1: Browser 1 (Free / Local-Only Device)
     // -----------------------------------------------------------------------------------
-    const context1 = await browser.newContext({ storageState: undefined })
-    const page1 = await context1.newPage()
+    const handle1 = await createCleanContext(browser)
+    const page1 = await handle1.context.newPage()
 
-    await page1.goto('/')
-    await page1.waitForURL(u => u.pathname === '/welcome' || u.pathname.startsWith('/farm'), { timeout: 15_000 })
-
-    // Complete first-run welcome if routed to /welcome
-    if (page1.url().includes('/welcome')) {
-      const startBtn = page1.getByRole('button', { name: /start tracking/i })
-      await expect(startBtn).toBeVisible()
-      await startBtn.click()
-      await page1.waitForURL('**/farm**', { timeout: 15_000 })
-    }
+    await onboardFreeDevice(page1)
 
     // 1. Navigate to Production screen
     await page1.goto('/farm/production')
@@ -52,25 +47,23 @@ test.describe('Multi-Browser Sync: Production Duplication Regression', () => {
     await expect(upgradeBtn).toBeVisible()
     await upgradeBtn.click()
 
-    // Fill UpgradeModal registration form
-    await expect(page1.getByRole('heading', { name: /upgrade to cloud/i })).toBeVisible()
-    await page1.getByPlaceholder('e.g. Sunrise Farm').fill(farmName)
-    await page1.getByPlaceholder('owner@example.com').fill(email)
-    await page1.getByPlaceholder('Min 8 characters').fill(password)
-    await page1.getByRole('button', { name: /create & sync|upgrade/i }).click()
+    // Complete UpgradeModal with minted invite code + emulator email verification
+    await completeUpgradeModalRegistration(page1, {
+      farmName,
+      email,
+      password,
+    })
 
-    // Wait for successful upgrade toast and sync pill state (status text is inside popover on mobile too)
-    await expect(page1.getByText('Upgraded to Cloud Sync', { exact: true })).toBeVisible({ timeout: 15000 })
     const syncBtn1 = page1.getByRole('button', { name: 'Sync status' })
     await expect(syncBtn1).toBeVisible()
     await syncBtn1.click()
-    await expect(page1.getByText('Connected to cloud', { exact: true })).toBeVisible({ timeout: 15000 })
+    await expect(page1.getByText('Connected to cloud', { exact: true })).toBeVisible({ timeout: 15_000 })
 
     // -----------------------------------------------------------------------------------
     // CONTEXT 2: Browser 2 (Fresh Secondary Device / Clean Session)
     // -----------------------------------------------------------------------------------
-    const context2 = await browser.newContext({ storageState: undefined })
-    const page2 = await context2.newPage()
+    const handle2 = await createCleanContext(browser)
+    const page2 = await handle2.context.newPage()
 
     // 1. Go to /login and authenticate with the newly created account
     await page2.goto('/login')
@@ -79,14 +72,14 @@ test.describe('Multi-Browser Sync: Production Duplication Regression', () => {
     await page2.getByRole('button', { name: /^sign in$/i }).click()
 
     // 2. Verify redirect directly to /farm (no bouncing to /welcome)
-    await page2.waitForURL('**/farm**', { timeout: 15000 })
+    await page2.waitForURL(u => u.pathname.startsWith('/farm'), { timeout: 15_000 })
 
     // 3. Navigate to Production screen on Device 2
     await page2.goto('/farm/production')
 
     // 4. Assert day card exists and holds strictly 1 tray (30 eggs), NOT 2 trays (60 eggs)
     const dayCard2 = page2.locator('[data-day]').first()
-    await expect(dayCard2).toBeVisible({ timeout: 15000 })
+    await expect(dayCard2).toBeVisible({ timeout: 15_000 })
     await expect(dayCard2).toContainText('1 tray')
     await expect(dayCard2).not.toContainText('2 trays')
 
@@ -96,7 +89,7 @@ test.describe('Multi-Browser Sync: Production Duplication Regression', () => {
     await expect(dayCard2).not.toContainText('2 trays')
 
     // Cleanup contexts
-    await context1.close()
-    await context2.close()
+    await handle1.close()
+    await handle2.close()
   })
 })

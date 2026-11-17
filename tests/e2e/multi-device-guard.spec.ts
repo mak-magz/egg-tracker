@@ -1,18 +1,13 @@
-import type { BrowserContext, Page } from '@playwright/test'
+import type { Browser } from '@playwright/test'
 import { test, expect } from './fixtures'
+import {
+  completeUpgradeModalRegistration,
+  createCleanContext,
+  onboardFreeDevice,
+} from './upgrade-helper'
 
-async function onboardFreeDevice(page: Page) {
-  await page.goto('/')
-  await page.waitForURL(u => u.pathname === '/welcome' || u.pathname.startsWith('/farm'), { timeout: 15_000 })
-  if (page.url().includes('/welcome')) {
-    const startBtn = page.getByRole('button', { name: /start tracking/i })
-    await expect(startBtn).toBeVisible()
-    await startBtn.click()
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
-  }
-}
-
-async function setupCloudAccount(context: BrowserContext, sizeBtnLabel: string, email: string, password: string) {
+async function setupCloudAccount(browser: Browser, sizeBtnLabel: string, email: string, password: string) {
+  const { context, close } = await createCleanContext(browser)
   const page = await context.newPage()
   await onboardFreeDevice(page)
 
@@ -24,28 +19,27 @@ async function setupCloudAccount(context: BrowserContext, sizeBtnLabel: string, 
 
   await page.goto('/farm/settings')
   await page.getByRole('button', { name: /upgrade to cloud/i }).click()
-  await page.getByPlaceholder('e.g. Sunrise Farm').fill(`Guard Farm ${Date.now()}`)
-  await page.getByPlaceholder('owner@example.com').fill(email)
-  await page.getByPlaceholder('Min 8 characters').fill(password)
-  await page.getByRole('button', { name: /create & sync/i }).click()
-  await expect(page.getByText('Upgraded to Cloud Sync', { exact: true })).toBeVisible({ timeout: 15_000 })
-  await page.close()
+  await completeUpgradeModalRegistration(page, {
+    farmName: `Guard Farm ${Date.now()}`,
+    email,
+    password,
+  })
+  await close()
 }
 
 test.describe('Feature 12: Multi-Device Overwrite Guard & Sign-Out Isolation', () => {
   test('warns on dirty Free device, allows backup + cancel preservation, replaces on confirm, and wipes OPFS on sign-out', async ({ browser }) => {
+    test.setTimeout(60_000)
     const ts = Date.now()
     const email = `guard-e2e-${ts}@example.com`
     const password = 'TestPassword123!'
 
     // 1. Provision Cloud account with 1 tray Large
-    const cloudCtx = await browser.newContext({ storageState: undefined })
-    await setupCloudAccount(cloudCtx, 'Increase Large trays', email, password)
-    await cloudCtx.close()
+    await setupCloudAccount(browser, 'Increase Large trays', email, password)
 
     // 2. Clean secondary browser has local Free production (2 trays Small)
-    const deviceCtx = await browser.newContext({ storageState: undefined })
-    const page = await deviceCtx.newPage()
+    const deviceHandle = await createCleanContext(browser)
+    const page = await deviceHandle.context.newPage()
     await onboardFreeDevice(page)
 
     await page.goto('/farm/production')
@@ -84,7 +78,7 @@ test.describe('Feature 12: Multi-Device Overwrite Guard & Sign-Out Isolation', (
     await expect(page).toHaveURL(/\/login/)
 
     await page.getByRole('link', { name: /continue offline without signing in/i }).click()
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
+    await page.waitForURL(u => u.pathname.startsWith('/farm'), { timeout: 15_000 })
     await page.goto('/farm/production')
     await expect(page.locator('[data-day]').first()).toContainText('2 trays')
     await expect(page.locator('[data-day]').first()).toContainText('Small')
@@ -97,7 +91,7 @@ test.describe('Feature 12: Multi-Device Overwrite Guard & Sign-Out Isolation', (
     await expect(replaceHeading).toBeVisible({ timeout: 15_000 })
 
     await page.getByRole('button', { name: /replace local data with cloud/i }).click()
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
+    await page.waitForURL(u => u.pathname.startsWith('/farm'), { timeout: 15_000 })
     await page.goto('/farm/production')
     await expect(page.locator('[data-day]').first()).toContainText('1 tray')
     await expect(page.locator('[data-day]').first()).toContainText('Large')
@@ -109,11 +103,11 @@ test.describe('Feature 12: Multi-Device Overwrite Guard & Sign-Out Isolation', (
     await page.waitForURL('**/login**', { timeout: 15_000 })
 
     await page.getByRole('link', { name: /continue offline without signing in/i }).click()
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
+    await page.waitForURL(u => u.pathname.startsWith('/farm'), { timeout: 15_000 })
     await page.goto('/farm/production')
     await expect(page.getByRole('heading', { name: /no production logged yet/i })).toBeVisible({ timeout: 15_000 })
 
-    await deviceCtx.close()
+    await deviceHandle.close()
   })
 
   test('pristine device bypasses confirmation dialog and hydrates cloud farm directly', async ({ browser }) => {
@@ -121,23 +115,21 @@ test.describe('Feature 12: Multi-Device Overwrite Guard & Sign-Out Isolation', (
     const email = `pristine-e2e-${ts}@example.com`
     const password = 'TestPassword123!'
 
-    const cloudCtx = await browser.newContext({ storageState: undefined })
-    await setupCloudAccount(cloudCtx, 'Increase Medium trays', email, password)
-    await cloudCtx.close()
+    await setupCloudAccount(browser, 'Increase Medium trays', email, password)
 
-    const freshCtx = await browser.newContext({ storageState: undefined })
-    const page = await freshCtx.newPage()
+    const freshHandle = await createCleanContext(browser)
+    const page = await freshHandle.context.newPage()
     await page.goto('/login')
     await page.getByLabel('Email').fill(email)
     await page.locator('input[type=password]').fill(password)
     await page.getByRole('button', { name: /^sign in$/i }).click()
 
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
+    await page.waitForURL(u => u.pathname.startsWith('/farm'), { timeout: 15_000 })
     await expect(page.getByRole('heading', { name: /replace local farm data/i })).toHaveCount(0)
     await page.goto('/farm/production')
     await expect(page.locator('[data-day]').first()).toContainText('1 tray')
     await expect(page.locator('[data-day]').first()).toContainText('Medium')
 
-    await freshCtx.close()
+    await freshHandle.close()
   })
 })

@@ -1,5 +1,10 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
+import {
+  completeUpgradeModalRegistration,
+  createCleanContext,
+  onboardFreeDevice,
+} from './upgrade-helper'
 
 test.use({
   allowedHttpPatterns: ['/api/sync/snapshot'],
@@ -8,12 +13,7 @@ test.use({
 const ORIGIN = `http://localhost:${process.env.E2E_PORT || '3000'}`
 
 async function onboardFreeAndLogLargeTray(page: Page) {
-  await page.goto('/')
-  await page.waitForURL(u => u.pathname === '/welcome' || u.pathname.startsWith('/farm'), { timeout: 15_000 })
-  if (page.url().includes('/welcome')) {
-    await page.getByRole('button', { name: /start tracking/i }).click()
-    await page.waitForURL('**/farm**', { timeout: 15_000 })
-  }
+  await onboardFreeDevice(page)
 
   await page.goto('/farm/production')
   await page.getByRole('button', { name: /add production|log production/i }).first().click()
@@ -28,8 +28,10 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     const email = `upgrade-retry-${ts}@example.com`
     const password = 'TestPassword123!'
 
-    const ctx = await browser.newContext({ storageState: undefined })
-    const page = await ctx.newPage()
+    const handle = await createCleanContext(browser, {
+      allowedHttpPatterns: ['/api/sync/snapshot'],
+    })
+    const page = await handle.context.newPage()
     await onboardFreeAndLogLargeTray(page)
 
     await page.goto('/farm/settings')
@@ -50,17 +52,19 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
       await route.continue()
     })
 
-    await page.getByPlaceholder('e.g. Sunrise Farm').fill(`Retry Farm ${ts}`)
-    await page.getByPlaceholder('owner@example.com').fill(email)
-    await page.getByPlaceholder('Min 8 characters').fill(password)
-    await page.getByRole('button', { name: /create & sync/i }).click()
+    await completeUpgradeModalRegistration(page, {
+      farmName: `Retry Farm ${ts}`,
+      email,
+      password,
+      waitForSuccessToast: false,
+    })
 
     await expect(page.getByText(/could not upload farm data to the cloud/i)).toBeVisible({ timeout: 15_000 })
     const retryBtn = page.getByRole('button', { name: /retry upload/i })
     await expect(retryBtn).toBeVisible()
 
     // Ensure tier cookie stayed 'free' while snapshot failed
-    const cookiesBeforeRetry = await ctx.cookies(ORIGIN)
+    const cookiesBeforeRetry = await handle.context.cookies(ORIGIN)
     const tierCookieBefore = cookiesBeforeRetry.find(c => c.name === 'tamago_tier')?.value
     expect(tierCookieBefore ?? 'free').toBe('free')
 
@@ -68,10 +72,10 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     await retryBtn.click()
     await expect(page.getByText('Upgraded to Cloud Sync', { exact: true })).toBeVisible({ timeout: 15_000 })
 
-    const cookiesAfterRetry = await ctx.cookies(ORIGIN)
+    const cookiesAfterRetry = await handle.context.cookies(ORIGIN)
     expect(cookiesAfterRetry.find(c => c.name === 'tamago_tier')?.value).toBe('premium')
 
-    await ctx.close()
+    await handle.close()
   })
 
   test('SyncStatusPill, conflict banner, and SyncConflictsModal handle push rejection and discard reconciliation', async ({ browser }) => {
@@ -79,18 +83,18 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     const email = `conflicts-e2e-${ts}@example.com`
     const password = 'TestPassword123!'
 
-    const ctx = await browser.newContext({ storageState: undefined })
-    const page = await ctx.newPage()
+    const handle = await createCleanContext(browser)
+    const page = await handle.context.newPage()
     await onboardFreeAndLogLargeTray(page)
 
     // Upgrade cleanly first
     await page.goto('/farm/settings')
     await page.getByRole('button', { name: /upgrade to cloud/i }).click()
-    await page.getByPlaceholder('e.g. Sunrise Farm').fill(`Conflict Farm ${ts}`)
-    await page.getByPlaceholder('owner@example.com').fill(email)
-    await page.getByPlaceholder('Min 8 characters').fill(password)
-    await page.getByRole('button', { name: /create & sync/i }).click()
-    await expect(page.getByText('Upgraded to Cloud Sync', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await completeUpgradeModalRegistration(page, {
+      farmName: `Conflict Farm ${ts}`,
+      email,
+      password,
+    })
 
     await page.goto('/farm/production')
 
@@ -165,7 +169,7 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     await expect(page.locator('[data-day]').first()).toContainText('1 tray')
     await expect(page.locator('[data-day]').first()).not.toContainText('Medium')
 
-    await ctx.close()
+    await handle.close()
   })
 
   test('SyncConflictsModal displays clear duplicate client message and local client name when add_client is rejected with TM020', async ({ browser }) => {
@@ -173,18 +177,18 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     const email = `client-conflict-${ts}@example.com`
     const password = 'TestPassword123!'
 
-    const ctx = await browser.newContext({ storageState: undefined })
-    const page = await ctx.newPage()
+    const handle = await createCleanContext(browser)
+    const page = await handle.context.newPage()
     await onboardFreeAndLogLargeTray(page)
 
     // Upgrade cleanly
     await page.goto('/farm/settings')
     await page.getByRole('button', { name: /upgrade to cloud/i }).click()
-    await page.getByPlaceholder('e.g. Sunrise Farm').fill(`Client Conflict Farm ${ts}`)
-    await page.getByPlaceholder('owner@example.com').fill(email)
-    await page.getByPlaceholder('Min 8 characters').fill(password)
-    await page.getByRole('button', { name: /create & sync/i }).click()
-    await expect(page.getByText('Upgraded to Cloud Sync', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await completeUpgradeModalRegistration(page, {
+      farmName: `Client Conflict Farm ${ts}`,
+      email,
+      password,
+    })
 
     await page.goto('/farm/clients')
 
@@ -260,6 +264,6 @@ test.describe('Feature 12: Upgrade Snapshot Retry & Sync Conflicts UI', () => {
     await expect(modalHeading).toBeHidden()
     await expect(reviewBannerBtn).toBeHidden()
 
-    await ctx.close()
+    await handle.close()
   })
 })
