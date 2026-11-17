@@ -9,6 +9,7 @@ export type { FarmSnapshotPayload }
 
 export interface SyncPushMutation {
   id: string
+  deviceId?: string
   type: string
   payload: Record<string, unknown>
   occurredAt: string
@@ -67,7 +68,12 @@ export async function applyFarmSnapshot(db: TenantDb, snapshot: FarmSnapshotPayl
     p_snapshot: snapshot,
   } as any)
 
-  if (error) throw internalError('apply snapshot failed', error)
+  if (error) {
+    if (error.code === 'TM056') {
+      throw apiError(409, 'conflict', 'Cloud farm already has existing data and cannot be overwritten by an initial snapshot.')
+    }
+    throw internalError('apply snapshot failed', error)
+  }
   const parsed = snapshotResponseSchema.safeParse(data)
   if (!parsed.success) throw internalError('invalid snapshot response')
 

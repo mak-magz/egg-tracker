@@ -54,6 +54,7 @@ import {
   applyRemoteChangesOps,
   formatFailedMutation,
   migrateLocalSchema,
+  runSerializedAtomicMutation,
   summarizeLocalData,
   type LocalSqlDriver,
   type OutboxMutationRow,
@@ -109,6 +110,16 @@ export interface WorkerResponse<T = any> {
 let sqliteDb: any = null
 let drizzleDb: any = null
 let tenantDb: TenantDb | null = null
+type StorageMode = 'opfs' | 'memory' | 'locked'
+let storageMode: StorageMode = 'memory'
+let workerTaskQueue: Promise<unknown> = Promise.resolve()
+
+function enqueueWorkerTask<T>(fn: () => Promise<T>): Promise<T> {
+  const next = workerTaskQueue.then(fn, fn)
+  workerTaskQueue = next.catch(() => {})
+  return next
+}
+
 let tenantMeta: TenantMeta = {
   tenantId: 'local-farm',
   name: 'My Farm',
@@ -326,8 +337,12 @@ async function initDatabase(): Promise<void> {
   })
   let initialized = false
 
+  const hasOpfsEnv = typeof (sqlite3 as any).installOpfsSAHPoolVfs === 'function'
+    && typeof navigator !== 'undefined'
+    && typeof navigator.storage?.getDirectory === 'function'
+
   // 1. Primary: Modern SyncAccessHandle Pool VFS (OPFS SAHPool)
-  if (typeof (sqlite3 as any).installOpfsSAHPoolVfs === 'function') {
+  if (hasOpfsEnv) {
     const delays = [100, 200, 350, 600, 1000]
     for (let attempt = 0; attempt <= delays.length && !initialized; attempt++) {
       try {
@@ -339,6 +354,7 @@ async function initDatabase(): Promise<void> {
         })
         sqliteDb = new poolUtil.OpfsSAHPoolDb('/farm.sqlite3')
         console.info('[worker] OPFS SAHPool storage initialized successfully (persistence: ACTIVE).')
+        storageMode = 'opfs'
         initialized = true
       }
       catch (sahErr) {
@@ -348,15 +364,22 @@ async function initDatabase(): Promise<void> {
           await new Promise(resolve => setTimeout(resolve, delay))
         }
         else {
-          console.warn('[worker] OPFS SAHPool locked by another active tab or unavailable after retries:', sahErr)
+          console.warn('[worker] OPFS SAHPool locked by another active tab after retries:', sahErr)
         }
       }
     }
+
+    if (!initialized) {
+      // Real OPFS environment is locked by another tab: enter locked mode rather than volatile memory
+      storageMode = 'locked'
+      return
+    }
   }
 
-  // 2. Fallback: In-memory (headless testing, unsupported environments, or secondary tabs)
+  // 2. Fallback: In-memory ONLY in non-OPFS test/SSR/unsupported environments
   if (!initialized) {
-    console.warn('[worker] WARNING: Operating in temporary in-memory database.')
+    console.warn('[worker] WARNING: Operating in temporary in-memory database (non-OPFS environment).')
+    storageMode = 'memory'
     sqliteDb = new sqlite3.oo1.DB('/farm.sqlite3', 'ct')
   }
 
@@ -481,7 +504,7 @@ async function initDatabase(): Promise<void> {
     { schema },
   )
 
-  const tenantClient = createDrizzleBackedClient(drizzleDb, tenantMeta)
+  const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
   tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
 }
 
@@ -491,17 +514,12 @@ const dbReadyPromise = initDatabase().catch((err) => {
 })
 
 async function recordOutboxMutation(mutationType: string, payload: unknown) {
-  try {
-    const id = crypto.randomUUID()
-    const now = new Date().toISOString()
-    sqliteDb.exec({
-      sql: `INSERT INTO outbox_mutations (id, device_id, mutation_type, payload, occurred_at, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
-      bind: [id, tenantMeta.deviceId || 'D1', mutationType, JSON.stringify(payload), now, now],
-    })
-  }
-  catch (err) {
-    console.error('[worker] Failed to append outbox mutation:', err)
-  }
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  sqliteDb.exec({
+    sql: `INSERT INTO outbox_mutations (id, device_id, mutation_type, payload, occurred_at, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+    bind: [id, tenantMeta.deviceId || 'D1', mutationType, JSON.stringify(payload), now, now],
+  })
 }
 
 async function handleRoute(
@@ -514,6 +532,7 @@ async function handleRoute(
   if (!tenantDb) throw new Error('Tenant DB is not ready')
 
   const normalizedPath = path.split('?')[0] || ''
+  const driver = createSqliteDriver()
 
   // /api/me
   if (method === 'GET' && normalizedPath === '/api/me') {
@@ -555,61 +574,58 @@ async function handleRoute(
 
   // /api/farm (Onboarding & Farm Settings updates)
   if ((method === 'PUT' || method === 'POST') && normalizedPath === '/api/farm') {
-    const now = new Date().toISOString()
-    const farmName = body?.farmName?.trim() || tenantMeta.name || 'My Farm'
-    const eggsPerTray = Number(body?.eggsPerTray ?? tenantMeta.eggsPerTray ?? 30)
-    const currency = body?.currency?.trim() || tenantMeta.currency || 'PHP'
+    const prevMeta = { ...tenantMeta }
+    try {
+      return await runSerializedAtomicMutation(driver, async () => {
+        const now = new Date().toISOString()
+        const farmName = body?.farmName?.trim() || tenantMeta.name || 'My Farm'
+        const eggsPerTray = Number(body?.eggsPerTray ?? tenantMeta.eggsPerTray ?? 30)
+        const currency = body?.currency?.trim() || tenantMeta.currency || 'PHP'
 
-    sqliteDb.exec({
-      sql: `UPDATE farm_settings SET farm_name = ?, eggs_per_tray = ?, currency = ?, onboarding_completed = 1, updated_at = ? WHERE id = ?`,
-      bind: [farmName, eggsPerTray, currency, now, 'default'],
-    })
+        sqliteDb.exec({
+          sql: `UPDATE farm_settings SET farm_name = ?, eggs_per_tray = ?, currency = ?, onboarding_completed = 1, updated_at = ? WHERE id = ?`,
+          bind: [farmName, eggsPerTray, currency, now, 'default'],
+        })
 
-    tenantMeta = {
-      ...tenantMeta,
-      name: farmName,
-      eggsPerTray,
-      currency,
-      onboardingCompleted: true,
+        tenantMeta = {
+          ...tenantMeta,
+          name: farmName,
+          eggsPerTray,
+          currency,
+          onboardingCompleted: true,
+        }
+
+        // Append update_farm_settings to outbox mutations for cloud synchronization
+        await recordOutboxMutation('update_farm_settings', { farmName, eggsPerTray, currency })
+
+        const farmRows = sqliteDb.exec({
+          sql: 'SELECT tier FROM farm_settings WHERE id = ?',
+          bind: ['default'],
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ tier?: string }>
+        const tier = (farmRows[0]?.tier === 'premium' ? 'premium' : 'free') as 'free' | 'premium'
+
+        const sizes = await listSizes(tenantDb!)
+        return {
+          success: true,
+          farm: {
+            id: 'local-farm',
+            name: farmName,
+            eggsPerTray,
+            currency,
+            deviceId: tenantMeta.deviceId || 'D1',
+            onboardingCompleted: true,
+            isFree: tier === 'free',
+            tier,
+            sizes,
+          },
+        }
+      })
     }
-
-    // Append update_farm_settings to outbox mutations for cloud synchronization
-    const mutationId = crypto.randomUUID()
-    sqliteDb.exec({
-      sql: `INSERT INTO outbox_mutations (id, device_id, mutation_type, payload, occurred_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      bind: [
-        mutationId,
-        tenantMeta.deviceId || 'D1',
-        'update_farm_settings',
-        JSON.stringify({ farmName, eggsPerTray, currency }),
-        now,
-        'pending',
-        now,
-      ],
-    })
-
-    const farmRows = sqliteDb.exec({
-      sql: 'SELECT tier FROM farm_settings WHERE id = ?',
-      bind: ['default'],
-      rowMode: 'object',
-      returnValue: 'resultRows',
-    }) as Array<{ tier?: string }>
-    const tier = (farmRows[0]?.tier === 'premium' ? 'premium' : 'free') as 'free' | 'premium'
-
-    const sizes = await listSizes(tenantDb)
-    return {
-      success: true,
-      farm: {
-        id: 'local-farm',
-        name: farmName,
-        eggsPerTray,
-        currency,
-        deviceId: tenantMeta.deviceId || 'D1',
-        onboardingCompleted: true,
-        isFree: tier === 'free',
-        tier,
-        sizes,
-      },
+    catch (err) {
+      tenantMeta = prevMeta
+      throw err
     }
   }
 
@@ -618,37 +634,47 @@ async function handleRoute(
     return { sizes: await listSizes(tenantDb) }
   }
   if (method === 'POST' && normalizedPath === '/api/sizes') {
-    const result = await addSize(tenantDb, body)
-    await recordOutboxMutation('add_size', { ...body, id: (result as any)?.size?.id || (result as any)?.id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await addSize(tenantDb!, body)
+      await recordOutboxMutation('add_size', { ...body, id: (result as any)?.size?.id || (result as any)?.id })
+      return result
+    })
   }
   let match = /^\/api\/sizes\/([^/]+)\/archive$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await archiveSize(tenantDb, id)
-    await recordOutboxMutation('archive_size', { id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await archiveSize(tenantDb!, id)
+      await recordOutboxMutation('archive_size', { id })
+      return result
+    })
   }
   match = /^\/api\/sizes\/([^/]+)\/restore$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await restoreSize(tenantDb, id)
-    await recordOutboxMutation('restore_size', { id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await restoreSize(tenantDb!, id)
+      await recordOutboxMutation('restore_size', { id })
+      return result
+    })
   }
   match = /^\/api\/sizes\/([^/]+)(?:\/update)?$/.exec(normalizedPath)
   if ((method === 'PATCH' || method === 'POST') && match && match[1] !== 'order') {
     const id = decodeURIComponent(match[1]!)
     const name = body?.name ?? ''
     const defaultPrice = body?.defaultPrice !== undefined ? body.defaultPrice : undefined
-    const result = await renameSize(tenantDb, id, name, defaultPrice)
-    await recordOutboxMutation('rename_size', { id, name, defaultPrice })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await renameSize(tenantDb!, id, name, defaultPrice)
+      await recordOutboxMutation('rename_size', { id, name, defaultPrice })
+      return result
+    })
   }
   if (method === 'PUT' && normalizedPath === '/api/sizes/order') {
-    const result = await reorderSizes(tenantDb, body)
-    await recordOutboxMutation('reorder_sizes', body)
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await reorderSizes(tenantDb!, body)
+      await recordOutboxMutation('reorder_sizes', body)
+      return result
+    })
   }
 
   // /api/clients
@@ -656,30 +682,38 @@ async function handleRoute(
     return { clients: await listClients(tenantDb) }
   }
   if (method === 'POST' && normalizedPath === '/api/clients') {
-    const result = await addClient(tenantDb, body)
-    await recordOutboxMutation('add_client', { ...body, id: (result as any)?.client?.id || (result as any)?.id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await addClient(tenantDb!, body)
+      await recordOutboxMutation('add_client', { ...body, id: (result as any)?.client?.id || (result as any)?.id })
+      return result
+    })
   }
   match = /^\/api\/clients\/([^/]+)\/archive$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await archiveClient(tenantDb, id)
-    await recordOutboxMutation('archive_client', { id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await archiveClient(tenantDb!, id)
+      await recordOutboxMutation('archive_client', { id })
+      return result
+    })
   }
   match = /^\/api\/clients\/([^/]+)\/restore$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await restoreClient(tenantDb, id)
-    await recordOutboxMutation('restore_client', { id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await restoreClient(tenantDb!, id)
+      await recordOutboxMutation('restore_client', { id })
+      return result
+    })
   }
   match = /^\/api\/clients\/([^/]+)(?:\/update)?$/.exec(normalizedPath)
   if ((method === 'PUT' || method === 'POST') && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await updateClient(tenantDb, id, body)
-    await recordOutboxMutation('update_client', { id, ...body })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await updateClient(tenantDb!, id, body)
+      await recordOutboxMutation('update_client', { id, ...body })
+      return result
+    })
   }
 
   // /api/production
@@ -697,20 +731,26 @@ async function handleRoute(
       return { day: await getProductionDay(tenantDb, date) }
     }
     if (method === 'PUT') {
-      const day = await replaceProductionDay(tenantDb, date, body)
-      await recordOutboxMutation('replace_production_day', { date, ...body })
-      return { day }
+      return await runSerializedAtomicMutation(driver, async () => {
+        const day = await replaceProductionDay(tenantDb!, date, body)
+        await recordOutboxMutation('replace_production_day', { date, ...body })
+        return { day }
+      })
     }
     if (method === 'DELETE') {
-      const removed = await deleteProductionDay(tenantDb, date)
-      await recordOutboxMutation('delete_production_day', { date })
-      return { removed }
+      return await runSerializedAtomicMutation(driver, async () => {
+        const removed = await deleteProductionDay(tenantDb!, date)
+        await recordOutboxMutation('delete_production_day', { date })
+        return { removed }
+      })
     }
   }
   if (method === 'POST' && (normalizedPath === '/api/production/entries' || normalizedPath === '/api/production/day')) {
-    const result = await logProduction(tenantDb, body)
-    await recordOutboxMutation('log_production', body)
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await logProduction(tenantDb!, body)
+      await recordOutboxMutation('log_production', body)
+      return result
+    })
   }
 
   // /api/sales
@@ -732,16 +772,20 @@ async function handleRoute(
     return await getOnHand(tenantDb, sizeIds)
   }
   if (method === 'POST' && normalizedPath === '/api/sales') {
-    const result = await createSale(tenantDb, body)
-    await recordOutboxMutation('create_sale', { ...body, id: (result as any)?.sale?.id || (result as any)?.id, saleNumber: (result as any)?.sale?.saleNumber || (result as any)?.saleNumber })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await createSale(tenantDb!, body)
+      await recordOutboxMutation('create_sale', { ...body, id: (result as any)?.sale?.id || (result as any)?.id, saleNumber: (result as any)?.sale?.saleNumber || (result as any)?.saleNumber })
+      return result
+    })
   }
   match = /^\/api\/sales\/([^/]+)\/void$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await voidSale(tenantDb, id, body)
-    await recordOutboxMutation('void_sale', { id, ...body })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await voidSale(tenantDb!, id, body)
+      await recordOutboxMutation('void_sale', { id, ...body })
+      return result
+    })
   }
   match = /^\/api\/sales\/([^/]+)(?:\/update)?$/.exec(normalizedPath)
   if (match) {
@@ -751,9 +795,11 @@ async function handleRoute(
       return { sale }
     }
     if (method === 'PUT' || method === 'POST') {
-      const result = await updateSale(tenantDb, id, body)
-      await recordOutboxMutation('update_sale', { id, ...body })
-      return result
+      return await runSerializedAtomicMutation(driver, async () => {
+        const result = await updateSale(tenantDb!, id, body)
+        await recordOutboxMutation('update_sale', { id, ...body })
+        return result
+      })
     }
   }
 
@@ -769,42 +815,52 @@ async function handleRoute(
     })
   }
   if (method === 'POST' && normalizedPath === '/api/orders') {
-    const result = await createOrder(tenantDb, body)
-    await recordOutboxMutation('create_order', { ...body, id: (result as any)?.order?.id || (result as any)?.id, orderNumber: (result as any)?.order?.orderNumber || (result as any)?.orderNumber })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await createOrder(tenantDb!, body)
+      await recordOutboxMutation('create_order', { ...body, id: (result as any)?.order?.id || (result as any)?.id, orderNumber: (result as any)?.order?.orderNumber || (result as any)?.orderNumber })
+      return result
+    })
   }
   match = /^\/api\/orders\/([^/]+)\/cancel$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await cancelOrder(tenantDb, id)
-    await recordOutboxMutation('cancel_order', { id })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await cancelOrder(tenantDb!, id)
+      await recordOutboxMutation('cancel_order', { id })
+      return result
+    })
   }
   match = /^\/api\/orders\/([^/]+)\/status$/.exec(normalizedPath)
   if ((method === 'PATCH' || method === 'POST') && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await setOrderStatus(tenantDb, id, body.status)
-    await recordOutboxMutation('set_order_status', { id, status: body.status })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await setOrderStatus(tenantDb!, id, body.status)
+      await recordOutboxMutation('set_order_status', { id, status: body.status })
+      return result
+    })
   }
   match = /^\/api\/orders\/([^/]+)\/(?:close-short|close)$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await closeOrder(tenantDb, id, body)
-    await recordOutboxMutation('close_order', { id, ...body })
-    return result
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await closeOrder(tenantDb!, id, body)
+      await recordOutboxMutation('close_order', { id, ...body })
+      return result
+    })
   }
   match = /^\/api\/orders\/([^/]+)\/(?:deliveries|deliver)$/.exec(normalizedPath)
   if (method === 'POST' && match) {
     const id = decodeURIComponent(match[1]!)
-    const result = await deliverOrder(tenantDb, id, body)
-    await recordOutboxMutation('deliver_order', {
-      id,
-      ...body,
-      saleId: (result as any)?.sale?.id,
-      saleNumber: (result as any)?.sale?.saleNumber,
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await deliverOrder(tenantDb!, id, body)
+      await recordOutboxMutation('deliver_order', {
+        id,
+        ...body,
+        saleId: (result as any)?.sale?.id,
+        saleNumber: (result as any)?.sale?.saleNumber,
+      })
+      return result
     })
-    return result
   }
   match = /^\/api\/orders\/([^/]+)(?:\/update)?$/.exec(normalizedPath)
   if (match) {
@@ -814,9 +870,11 @@ async function handleRoute(
       return { order }
     }
     if (method === 'PUT' || method === 'POST') {
-      const result = await updateOrder(tenantDb, id, body)
-      await recordOutboxMutation('update_order', { id, ...body })
-      return result
+      return await runSerializedAtomicMutation(driver, async () => {
+        const result = await updateOrder(tenantDb!, id, body)
+        await recordOutboxMutation('update_order', { id, ...body })
+        return result
+      })
     }
   }
 
@@ -875,6 +933,7 @@ async function importFullSnapshot(
   await dbReadyPromise
   const preserveOutbox = Boolean(options.preserveOutbox)
   const targetTier: 'free' | 'premium' = options.tier ?? 'premium'
+  const prevMeta = { ...tenantMeta }
   sqliteDb.exec('BEGIN TRANSACTION;')
   try {
     sqliteDb.exec(`
@@ -923,7 +982,7 @@ async function importFullSnapshot(
       deviceId,
       onboardingCompleted: true,
     }
-    const tenantClient = createDrizzleBackedClient(drizzleDb, tenantMeta)
+    const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
     tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
 
     for (const lc of snapshot.localCounters || snapshot.local_counters || []) {
@@ -1079,6 +1138,7 @@ async function importFullSnapshot(
     sqliteDb.exec('COMMIT;')
   }
   catch (err) {
+    tenantMeta = prevMeta
     sqliteDb.exec('ROLLBACK;')
     throw err
   }
@@ -1111,89 +1171,113 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
   const { id, type, route, payload } = e.data
 
   try {
-    if (type === 'PING') {
-      await dbReadyPromise
-      respond({ id, ok: true, data: { pong: true } })
-      return
-    }
+    await dbReadyPromise
 
-    if (type === 'EXECUTE') {
-      if (!route) throw new Error('Missing route payload for EXECUTE')
-      const result = await handleRoute(route.method, route.path, route.query, route.body)
-      respond({ id, ok: true, data: result })
-      return
-    }
-
-    if (type === 'EXPORT_DATA') {
-      const data = await exportFullSnapshot()
-      respond({ id, ok: true, data })
-      return
-    }
-
-    if (type === 'IMPORT_SNAPSHOT') {
-      const snap = (payload && typeof payload === 'object' && 'snapshot' in payload) ? payload.snapshot : payload
-      const latestVersion = Number(payload?.latestVersion ?? payload?.version ?? snap?.latestVersion ?? 0)
-      await importFullSnapshot(snap, latestVersion, {
-        preserveOutbox: Boolean(payload?.preserveOutbox),
-        tier: payload?.tier === 'free' || payload?.tier === 'premium' ? payload.tier : undefined,
-        ownerUid: payload?.ownerUid !== undefined ? payload.ownerUid : undefined,
+    if (storageMode === 'locked') {
+      respond({
+        id,
+        ok: false,
+        error: {
+          statusCode: 423,
+          statusMessage: 'OPFS storage is locked by another active browser tab',
+          code: 'OPFS_LOCKED',
+          storageMode: 'locked',
+        } as any,
       })
-      respond({ id, ok: true, data: { success: true } })
       return
     }
 
-    if (type === 'CLEAR_LOCAL_DATA') {
-      await dbReadyPromise
-      const now = new Date().toISOString()
-      const preservedDeviceId = tenantMeta.deviceId && tenantMeta.deviceId !== 'D1'
-        ? tenantMeta.deviceId
-        : `D-${crypto.randomUUID().slice(0, 4).toUpperCase()}`
-      sqliteDb.exec('BEGIN TRANSACTION;')
-      try {
-        sqliteDb.exec(`
-          DELETE FROM sale_lines;
-          DELETE FROM sales;
-          DELETE FROM sale_submissions;
-          DELETE FROM order_lines;
-          DELETE FROM orders;
-          DELETE FROM order_submissions;
-          DELETE FROM production;
-          DELETE FROM production_submissions;
-          DELETE FROM clients;
-          DELETE FROM client_submissions;
-          DELETE FROM sizes;
-          DELETE FROM size_submissions;
-          DELETE FROM farm_settings;
-          DELETE FROM local_counters;
-          DELETE FROM outbox_mutations;
-          DELETE FROM change_log;
-          DELETE FROM sync_rejections;
-        `)
-        sqliteDb.exec({
-          sql: `INSERT INTO farm_settings (id, farm_name, eggs_per_tray, currency, device_id, tier, onboarding_completed, created_at, updated_at) VALUES ('default', 'My Farm', 30, 'PHP', ?, 'free', 0, ?, ?)`,
-          bind: [preservedDeviceId, now, now],
+    if (type === 'PING') {
+      respond({ id, ok: true, data: { pong: true, storageMode } })
+      return
+    }
+
+    await enqueueWorkerTask(async () => {
+      if (type === 'EXECUTE') {
+        if (!route) throw new Error('Missing route payload for EXECUTE')
+        const result = await handleRoute(route.method, route.path, route.query, route.body)
+        respond({ id, ok: true, data: result })
+        return
+      }
+
+      if (type === 'EXPORT_DATA') {
+        const data = await exportFullSnapshot()
+        respond({ id, ok: true, data })
+        return
+      }
+
+      if (type === 'IMPORT_SNAPSHOT') {
+        const snap = (payload && typeof payload === 'object' && 'snapshot' in payload) ? payload.snapshot : payload
+        const latestVersion = Number(payload?.latestVersion ?? payload?.version ?? snap?.latestVersion ?? 0)
+        await importFullSnapshot(snap, latestVersion, {
+          preserveOutbox: Boolean(payload?.preserveOutbox),
+          tier: payload?.tier === 'free' || payload?.tier === 'premium' ? payload.tier : undefined,
+          ownerUid: payload?.ownerUid !== undefined ? payload.ownerUid : undefined,
         })
-        sqliteDb.exec({
-          sql: `INSERT INTO local_counters (id, next_number, updated_at) VALUES ('sales', 1, ?), ('orders', 1, ?)`,
-          bind: [now, now],
-        })
-        const defaultSizes = [
-          { id: crypto.randomUUID(), name: 'Small', sortOrder: 0, colorSlot: 0 },
-          { id: crypto.randomUUID(), name: 'Medium', sortOrder: 1, colorSlot: 1 },
-          { id: crypto.randomUUID(), name: 'Large', sortOrder: 2, colorSlot: 2 },
-          { id: crypto.randomUUID(), name: 'Jumbo', sortOrder: 3, colorSlot: 3 },
-        ]
-        for (const size of defaultSizes) {
+        respond({ id, ok: true, data: { success: true } })
+        return
+      }
+
+      if (type === 'CLEAR_LOCAL_DATA') {
+        const now = new Date().toISOString()
+        const preservedDeviceId = tenantMeta.deviceId && tenantMeta.deviceId !== 'D1'
+          ? tenantMeta.deviceId
+          : `D-${crypto.randomUUID().slice(0, 4).toUpperCase()}`
+        sqliteDb.exec('BEGIN TRANSACTION;')
+        try {
+          sqliteDb.exec(`
+            DELETE FROM sale_lines;
+            DELETE FROM sales;
+            DELETE FROM sale_submissions;
+            DELETE FROM order_lines;
+            DELETE FROM orders;
+            DELETE FROM order_submissions;
+            DELETE FROM production;
+            DELETE FROM production_submissions;
+            DELETE FROM clients;
+            DELETE FROM client_submissions;
+            DELETE FROM sizes;
+            DELETE FROM size_submissions;
+            DELETE FROM farm_settings;
+            DELETE FROM local_counters;
+            DELETE FROM outbox_mutations;
+            DELETE FROM change_log;
+            DELETE FROM sync_rejections;
+          `)
           sqliteDb.exec({
-            sql: `INSERT INTO sizes (id, name, sort_order, color_slot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-            bind: [size.id, size.name, size.sortOrder, size.colorSlot, now, now],
+            sql: `INSERT INTO farm_settings (id, farm_name, eggs_per_tray, currency, device_id, tier, onboarding_completed, created_at, updated_at) VALUES ('default', 'My Farm', 30, 'PHP', ?, 'free', 0, ?, ?)`,
+            bind: [preservedDeviceId, now, now],
           })
+          sqliteDb.exec({
+            sql: `INSERT INTO local_counters (id, next_number, updated_at) VALUES ('sales', 1, ?), ('orders', 1, ?)`,
+            bind: [now, now],
+          })
+          const defaultSizes = [
+            { id: crypto.randomUUID(), name: 'Small', sortOrder: 0, colorSlot: 0 },
+            { id: crypto.randomUUID(), name: 'Medium', sortOrder: 1, colorSlot: 1 },
+            { id: crypto.randomUUID(), name: 'Large', sortOrder: 2, colorSlot: 2 },
+            { id: crypto.randomUUID(), name: 'Jumbo', sortOrder: 3, colorSlot: 3 },
+          ]
+          for (const size of defaultSizes) {
+            sqliteDb.exec({
+              sql: `INSERT INTO sizes (id, name, sort_order, color_slot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+              bind: [size.id, size.name, size.sortOrder, size.colorSlot, now, now],
+            })
+          }
+          sqliteDb.exec({
+            sql: `UPDATE sync_state SET tenant_id = NULL, cloud_url = NULL, cloud_token = NULL, owner_uid = NULL, last_pulled_version = 0, last_pulled_at = NULL, last_pushed_at = NULL, status = 'local_only', last_error = NULL, needs_reconcile = 0, updated_at = ? WHERE id = 'default'`,
+            bind: [now],
+          })
+          sqliteDb.exec('COMMIT;')
         }
-        sqliteDb.exec({
-          sql: `UPDATE sync_state SET tenant_id = NULL, cloud_url = NULL, cloud_token = NULL, owner_uid = NULL, last_pulled_version = 0, last_pulled_at = NULL, last_pushed_at = NULL, status = 'local_only', last_error = NULL, needs_reconcile = 0, updated_at = ? WHERE id = 'default'`,
-          bind: [now],
-        })
-        sqliteDb.exec('COMMIT;')
+        catch (err) {
+          sqliteDb.exec('ROLLBACK;')
+          throw err
+        }
+
+        // Reclaim deleted PII pages physically from OPFS outside the transaction
+        sqliteDb.exec('VACUUM;')
+
         tenantMeta = {
           tenantId: 'local-farm',
           name: 'My Farm',
@@ -1202,410 +1286,391 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           deviceId: preservedDeviceId,
           onboardingCompleted: false,
         }
-        const tenantClient = createDrizzleBackedClient(drizzleDb, tenantMeta)
+        const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
         tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
         respond({ id, ok: true, data: { success: true } })
+        return
       }
-      catch (err) {
-        sqliteDb.exec('ROLLBACK;')
-        throw err
+
+      if (type === 'RECONCILE_FROM_SNAPSHOT') {
+        const snap = (payload && typeof payload === 'object' && 'snapshot' in payload) ? payload.snapshot : payload
+        const latestVersion = Number(payload?.latestVersion ?? payload?.version ?? snap?.latestVersion ?? 0)
+        await importFullSnapshot(snap, latestVersion, {
+          preserveOutbox: true,
+          tier: 'premium',
+        })
+        respond({ id, ok: true, data: { success: true } })
+        return
       }
-      return
-    }
 
-    if (type === 'RECONCILE_FROM_SNAPSHOT') {
-      const snap = (payload && typeof payload === 'object' && 'snapshot' in payload) ? payload.snapshot : payload
-      const latestVersion = Number(payload?.latestVersion ?? payload?.version ?? snap?.latestVersion ?? 0)
-      await importFullSnapshot(snap, latestVersion, {
-        preserveOutbox: true,
-        tier: 'premium',
-      })
-      respond({ id, ok: true, data: { success: true } })
-      return
-    }
-
-    if (type === 'GET_LOCAL_DATA_SUMMARY') {
-      await dbReadyPromise
-      const summary = await summarizeLocalData(createSqliteDriver())
-      respond({ id, ok: true, data: summary })
-      return
-    }
-
-    if (type === 'GET_FAILED_MUTATIONS') {
-      await dbReadyPromise
-      const rows = sqliteDb.exec({
-        sql: `SELECT id, device_id, mutation_type, payload, occurred_at, status, error, created_at
-              FROM outbox_mutations
-              WHERE status = 'failed'
-              ORDER BY created_at ASC`,
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as OutboxMutationRow[]
-      const mutations = rows.map((row, idx) => formatFailedMutation(row, idx + 1))
-      respond({ id, ok: true, data: { mutations } })
-      return
-    }
-
-    if (type === 'RETRY_FAILED_MUTATION') {
-      await dbReadyPromise
-      const mutationId = String(payload?.id || '')
-      if (!mutationId) {
-        throw new CoreApiError(400, 'validation_failed', { code: 'TM005', reason: 'missing_mutation_id' })
+      if (type === 'GET_LOCAL_DATA_SUMMARY') {
+        const summary = await summarizeLocalData(createSqliteDriver())
+        respond({ id, ok: true, data: summary })
+        return
       }
-      sqliteDb.exec({
-        sql: `UPDATE outbox_mutations SET status = 'pending', error = NULL WHERE id = ? AND status = 'failed'`,
-        bind: [mutationId],
-      })
-      const remRows = sqliteDb.exec({
-        sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status = 'failed'`,
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{ count: number }>
-      respond({ id, ok: true, data: { retried: true, remainingFailedCount: Number(remRows[0]?.count ?? 0) } })
-      return
-    }
 
-    if (type === 'RETRY_ALL_FAILED_MUTATIONS') {
-      await dbReadyPromise
-      sqliteDb.exec(`UPDATE outbox_mutations SET status = 'pending', error = NULL WHERE status = 'failed'`)
-      respond({ id, ok: true, data: { success: true } })
-      return
-    }
-
-    if (type === 'DISCARD_FAILED_MUTATION') {
-      await dbReadyPromise
-      const mutationId = String(payload?.id || '')
-      if (!mutationId) {
-        throw new CoreApiError(400, 'validation_failed', { code: 'TM005', reason: 'missing_mutation_id' })
-      }
-      const now = new Date().toISOString()
-      let discarded = false
-      sqliteDb.exec('BEGIN TRANSACTION;')
-      try {
-        const existing = sqliteDb.exec({
-          sql: `SELECT id FROM outbox_mutations WHERE id = ? AND status = 'failed'`,
-          bind: [mutationId],
+      if (type === 'GET_FAILED_MUTATIONS') {
+        const rows = sqliteDb.exec({
+          sql: `SELECT id, device_id, mutation_type, payload, occurred_at, status, error, created_at
+                FROM outbox_mutations
+                WHERE status = 'failed'
+                ORDER BY created_at ASC`,
           rowMode: 'object',
           returnValue: 'resultRows',
-        }) as Array<{ id: string }>
-        if (existing.length > 0) {
-          sqliteDb.exec({
-            sql: `DELETE FROM outbox_mutations WHERE id = ? AND status = 'failed'`,
-            bind: [mutationId],
-          })
-          discarded = true
-          sqliteDb.exec({
-            sql: `UPDATE sync_state SET needs_reconcile = 1, updated_at = ? WHERE id = 'default'`,
-            bind: [now],
-          })
+        }) as OutboxMutationRow[]
+        const mutations = rows.map((row, idx) => formatFailedMutation(row, idx + 1))
+        respond({ id, ok: true, data: { mutations } })
+        return
+      }
+
+      if (type === 'RETRY_FAILED_MUTATION') {
+        const mutationId = String(payload?.id || '')
+        if (!mutationId) {
+          throw new CoreApiError(400, 'validation_failed', { code: 'TM005', reason: 'missing_mutation_id' })
         }
-        sqliteDb.exec('COMMIT;')
-      }
-      catch (err) {
-        sqliteDb.exec('ROLLBACK;')
-        throw err
-      }
-
-      const pendingRows = sqliteDb.exec({
-        sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status IN ('pending', 'in_flight')`,
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{ count: number }>
-      const failedRows = sqliteDb.exec({
-        sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status = 'failed'`,
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{ count: number }>
-      const syncRows = sqliteDb.exec({
-        sql: `SELECT needs_reconcile FROM sync_state WHERE id = 'default'`,
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{ needs_reconcile?: number }>
-
-      const result: DiscardMutationResult = {
-        discarded,
-        remainingPendingCount: Number(pendingRows[0]?.count ?? 0),
-        remainingFailedCount: Number(failedRows[0]?.count ?? 0),
-        needsReconcile: Boolean(syncRows[0]?.needs_reconcile),
-      }
-      respond({ id, ok: true, data: result })
-      return
-    }
-
-    if (type === 'GET_SYNC_STATUS') {
-      await dbReadyPromise
-      const syncRows = sqliteDb.exec({
-        sql: 'SELECT * FROM sync_state WHERE id = ?',
-        bind: ['default'],
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      })
-      const outboxCountRows = sqliteDb.exec({
-        sql: 'SELECT COUNT(*) as count FROM outbox_mutations WHERE status IN (\'pending\', \'in_flight\')',
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      })
-      const failedCountRows = sqliteDb.exec({
-        sql: 'SELECT COUNT(*) as count FROM outbox_mutations WHERE status = \'failed\'',
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      })
-      const syncRow = syncRows[0] || null
-      respond({
-        id,
-        ok: true,
-        data: {
-          syncState: syncRow,
-          pendingOutboxCount: Number(outboxCountRows[0]?.count ?? 0),
-          failedOutboxCount: Number(failedCountRows[0]?.count ?? 0),
-          needsReconcile: Boolean((syncRow as any)?.needs_reconcile),
-        },
-      })
-      return
-    }
-
-    if (type === 'GET_PENDING_MUTATIONS') {
-      await dbReadyPromise
-      const limit = Number(payload?.limit || 50)
-      const rows = sqliteDb.exec({
-        sql: 'SELECT id, device_id, mutation_type, payload, occurred_at FROM outbox_mutations WHERE status = \'pending\' ORDER BY created_at ASC LIMIT ?',
-        bind: [limit],
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{
-        id: string
-        device_id: string
-        mutation_type: string
-        payload: string
-        occurred_at: string
-      }>
-
-      if (rows.length > 0) {
-        const ids = rows.map(r => r.id)
-        const placeholders = ids.map(() => '?').join(', ')
         sqliteDb.exec({
-          sql: `UPDATE outbox_mutations SET status = 'in_flight' WHERE id IN (${placeholders})`,
-          bind: ids,
+          sql: `UPDATE outbox_mutations SET status = 'pending', error = NULL WHERE id = ? AND status = 'failed'`,
+          bind: [mutationId],
         })
+        const remRows = sqliteDb.exec({
+          sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status = 'failed'`,
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ count: number }>
+        respond({ id, ok: true, data: { retried: true, remainingFailedCount: Number(remRows[0]?.count ?? 0) } })
+        return
       }
 
-      const mutations = rows.map((r) => {
-        let parsedPayload: any
+      if (type === 'RETRY_ALL_FAILED_MUTATIONS') {
+        sqliteDb.exec(`UPDATE outbox_mutations SET status = 'pending', error = NULL WHERE status = 'failed'`)
+        respond({ id, ok: true, data: { success: true } })
+        return
+      }
+
+      if (type === 'DISCARD_FAILED_MUTATION') {
+        const mutationId = String(payload?.id || '')
+        if (!mutationId) {
+          throw new CoreApiError(400, 'validation_failed', { code: 'TM005', reason: 'missing_mutation_id' })
+        }
+        const now = new Date().toISOString()
+        let discarded = false
+        sqliteDb.exec('BEGIN TRANSACTION;')
         try {
-          parsedPayload = JSON.parse(r.payload)
-        }
-        catch {
-          parsedPayload = r.payload
-        }
-        return {
-          id: r.id,
-          deviceId: r.device_id,
-          type: r.mutation_type,
-          payload: parsedPayload,
-          occurredAt: r.occurred_at,
-        }
-      })
-
-      respond({ id, ok: true, data: { mutations } })
-      return
-    }
-
-    if (type === 'MARK_MUTATIONS_PROCESSED') {
-      await dbReadyPromise
-      const results: Array<{
-        id: string
-        status: 'applied' | 'conflict_lww' | 'rejected'
-        error?: string
-        code?: string
-        reason?: string | null
-      }> = payload?.results || []
-      const now = new Date().toISOString()
-      sqliteDb.exec('BEGIN TRANSACTION;')
-      try {
-        for (const res of results) {
-          if (res.status === 'applied' || res.status === 'conflict_lww') {
+          const existing = sqliteDb.exec({
+            sql: `SELECT id FROM outbox_mutations WHERE id = ? AND status = 'failed'`,
+            bind: [mutationId],
+            rowMode: 'object',
+            returnValue: 'resultRows',
+          }) as Array<{ id: string }>
+          if (existing.length > 0) {
             sqliteDb.exec({
-              sql: 'DELETE FROM outbox_mutations WHERE id = ?',
-              bind: [res.id],
+              sql: `DELETE FROM outbox_mutations WHERE id = ? AND status = 'failed'`,
+              bind: [mutationId],
+            })
+            discarded = true
+            sqliteDb.exec({
+              sql: `UPDATE sync_state SET needs_reconcile = 1, updated_at = ? WHERE id = 'default'`,
+              bind: [now],
             })
           }
-          else if (res.status === 'rejected') {
-            const storedError = res.code && /^TM\d{3}$/.test(res.code) && !(res.error || '').startsWith(`[${res.code}]`)
-              ? `[${res.code}] ${res.error || 'rejected'}`
-              : (res.error || 'rejected')
-            sqliteDb.exec({
-              sql: 'UPDATE outbox_mutations SET status = \'failed\', error = ? WHERE id = ?',
-              bind: [storedError, res.id],
-            })
-          }
+          sqliteDb.exec('COMMIT;')
         }
-        sqliteDb.exec({
-          sql: 'UPDATE sync_state SET last_pushed_at = ?, updated_at = ? WHERE id = \'default\'',
-          bind: [now, now],
-        })
-        sqliteDb.exec('COMMIT;')
-        respond({ id, ok: true, data: { success: true } })
-      }
-      catch (err) {
-        sqliteDb.exec('ROLLBACK;')
-        throw err
-      }
-      return
-    }
+        catch (err) {
+          sqliteDb.exec('ROLLBACK;')
+          throw err
+        }
 
-    if (type === 'RESET_IN_FLIGHT_MUTATIONS') {
-      await dbReadyPromise
-      sqliteDb.exec('UPDATE outbox_mutations SET status = \'pending\' WHERE status = \'in_flight\'')
-      respond({ id, ok: true, data: { success: true } })
-      return
-    }
+        const pendingRows = sqliteDb.exec({
+          sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status IN ('pending', 'in_flight')`,
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ count: number }>
+        const failedRows = sqliteDb.exec({
+          sql: `SELECT COUNT(*) as count FROM outbox_mutations WHERE status = 'failed'`,
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ count: number }>
+        const syncRows = sqliteDb.exec({
+          sql: `SELECT needs_reconcile FROM sync_state WHERE id = 'default'`,
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ needs_reconcile?: number }>
 
-    if (type === 'GET_LAST_PULLED_VERSION') {
-      await dbReadyPromise
-      const rows = sqliteDb.exec({
-        sql: 'SELECT last_pulled_version, last_pulled_at FROM sync_state WHERE id = \'default\'',
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      }) as Array<{ last_pulled_version: number, last_pulled_at: string | null }>
-      const row = rows[0]
-      respond({
-        id,
-        ok: true,
-        data: {
-          lastPulledVersion: Number(row?.last_pulled_version ?? 0),
-          lastPulledAt: row?.last_pulled_at || null,
-        },
-      })
-      return
-    }
-
-    if (type === 'APPLY_REMOTE_CHANGES') {
-      await dbReadyPromise
-      const changes = payload?.changes || []
-      const latestVersion = Number(payload?.latestVersion ?? 0)
-
-      sqliteDb.exec('BEGIN TRANSACTION;')
-      try {
-        const result = await applyRemoteChangesOps(
-          createSqliteDriver(),
-          changes,
-          latestVersion,
-          (patch) => {
-            tenantMeta = { ...tenantMeta, ...patch }
-          },
-        )
-        sqliteDb.exec('COMMIT;')
+        const result: DiscardMutationResult = {
+          discarded,
+          remainingPendingCount: Number(pendingRows[0]?.count ?? 0),
+          remainingFailedCount: Number(failedRows[0]?.count ?? 0),
+          needsReconcile: Boolean(syncRows[0]?.needs_reconcile),
+        }
         respond({ id, ok: true, data: result })
+        return
       }
-      catch (err) {
-        sqliteDb.exec('ROLLBACK;')
-        throw err
-      }
-      return
-    }
 
-    if (type === 'UPDATE_SYNC_STATE') {
-      await dbReadyPromise
-      const now = new Date().toISOString()
-      const sets: string[] = ['updated_at = ?']
-      const binds: any[] = [now]
-      if (payload?.status !== undefined) {
-        sets.push('status = ?')
-        binds.push(payload.status)
-      }
-      if (payload?.lastError !== undefined) {
-        sets.push('last_error = ?')
-        binds.push(payload.lastError)
-      }
-      if (payload?.tenantId !== undefined) {
-        sets.push('tenant_id = ?')
-        binds.push(payload.tenantId)
-      }
-      if (payload?.cloudUrl !== undefined) {
-        sets.push('cloud_url = ?')
-        binds.push(payload.cloudUrl)
-      }
-      if (payload?.cloudToken !== undefined) {
-        sets.push('cloud_token = ?')
-        binds.push(payload.cloudToken)
-      }
-      if (payload?.lastPulledVersion !== undefined) {
-        sets.push('last_pulled_version = ?')
-        binds.push(Number(payload.lastPulledVersion))
-      }
-      if (payload?.lastPulledAt !== undefined) {
-        sets.push('last_pulled_at = ?')
-        binds.push(payload.lastPulledAt)
-      }
-      if (payload?.lastPushedAt !== undefined) {
-        sets.push('last_pushed_at = ?')
-        binds.push(payload.lastPushedAt)
-      }
-      if (payload?.needsReconcile !== undefined) {
-        sets.push('needs_reconcile = ?')
-        binds.push(payload.needsReconcile ? 1 : 0)
-      }
-      if (payload?.ownerUid !== undefined) {
-        sets.push('owner_uid = ?')
-        binds.push(payload.ownerUid)
-      }
-      binds.push('default')
-      sqliteDb.exec({
-        sql: `UPDATE sync_state SET ${sets.join(', ')} WHERE id = ?`,
-        bind: binds,
-      })
-      respond({ id, ok: true, data: { success: true } })
-      return
-    }
-
-    if (type === 'MARK_SNAPSHOT_EXPORTED') {
-      await dbReadyPromise
-      const now = new Date().toISOString()
-      const baseVersion = Number(payload?.baseVersion ?? 0)
-      sqliteDb.exec('BEGIN TRANSACTION;')
-      try {
-        sqliteDb.exec('DELETE FROM outbox_mutations;')
-        sqliteDb.exec({
-          sql: `UPDATE sync_state SET last_pulled_version = ?, last_pushed_at = ?, status = 'synced', last_error = NULL, updated_at = ? WHERE id = 'default'`,
-          bind: [baseVersion, now, now],
+      if (type === 'GET_SYNC_STATUS') {
+        const syncRows = sqliteDb.exec({
+          sql: 'SELECT * FROM sync_state WHERE id = ?',
+          bind: ['default'],
+          rowMode: 'object',
+          returnValue: 'resultRows',
         })
-        sqliteDb.exec('COMMIT;')
+        const outboxCountRows = sqliteDb.exec({
+          sql: 'SELECT COUNT(*) as count FROM outbox_mutations WHERE status IN (\'pending\', \'in_flight\')',
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        })
+        const failedCountRows = sqliteDb.exec({
+          sql: 'SELECT COUNT(*) as count FROM outbox_mutations WHERE status = \'failed\'',
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        })
+        const syncRow = syncRows[0] || null
+        respond({
+          id,
+          ok: true,
+          data: {
+            syncState: syncRow,
+            pendingOutboxCount: Number(outboxCountRows[0]?.count ?? 0),
+            failedOutboxCount: Number(failedCountRows[0]?.count ?? 0),
+            needsReconcile: Boolean((syncRow as any)?.needs_reconcile),
+          },
+        })
+        return
+      }
+
+      if (type === 'GET_PENDING_MUTATIONS') {
+        const limit = Number(payload?.limit || 50)
+        const rows = sqliteDb.exec({
+          sql: 'SELECT id, device_id, mutation_type, payload, occurred_at FROM outbox_mutations WHERE status = \'pending\' ORDER BY created_at ASC LIMIT ?',
+          bind: [limit],
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{
+          id: string
+          device_id: string
+          mutation_type: string
+          payload: string
+          occurred_at: string
+        }>
+
+        if (rows.length > 0) {
+          const ids = rows.map(r => r.id)
+          const placeholders = ids.map(() => '?').join(', ')
+          sqliteDb.exec({
+            sql: `UPDATE outbox_mutations SET status = 'in_flight' WHERE id IN (${placeholders})`,
+            bind: ids,
+          })
+        }
+
+        const mutations = rows.map((r) => {
+          let parsedPayload: any
+          try {
+            parsedPayload = JSON.parse(r.payload)
+          }
+          catch {
+            parsedPayload = r.payload
+          }
+          return {
+            id: r.id,
+            deviceId: r.device_id,
+            type: r.mutation_type,
+            payload: parsedPayload,
+            occurredAt: r.occurred_at,
+          }
+        })
+
+        respond({ id, ok: true, data: { mutations } })
+        return
+      }
+
+      if (type === 'MARK_MUTATIONS_PROCESSED') {
+        const results: Array<{
+          id: string
+          status: 'applied' | 'conflict_lww' | 'rejected'
+          error?: string
+          code?: string
+          reason?: string | null
+        }> = payload?.results || []
+        const now = new Date().toISOString()
+        sqliteDb.exec('BEGIN TRANSACTION;')
+        try {
+          for (const res of results) {
+            if (res.status === 'applied' || res.status === 'conflict_lww') {
+              sqliteDb.exec({
+                sql: 'DELETE FROM outbox_mutations WHERE id = ?',
+                bind: [res.id],
+              })
+            }
+            else if (res.status === 'rejected') {
+              const storedError = res.code && /^TM\d{3}$/.test(res.code) && !(res.error || '').startsWith(`[${res.code}]`)
+                ? `[${res.code}] ${res.error || 'rejected'}`
+                : (res.error || 'rejected')
+              sqliteDb.exec({
+                sql: 'UPDATE outbox_mutations SET status = \'failed\', error = ? WHERE id = ?',
+                bind: [storedError, res.id],
+              })
+            }
+          }
+          sqliteDb.exec({
+            sql: 'UPDATE sync_state SET last_pushed_at = ?, updated_at = ? WHERE id = \'default\'',
+            bind: [now, now],
+          })
+          sqliteDb.exec('COMMIT;')
+          respond({ id, ok: true, data: { success: true } })
+        }
+        catch (err) {
+          sqliteDb.exec('ROLLBACK;')
+          throw err
+        }
+        return
+      }
+
+      if (type === 'RESET_IN_FLIGHT_MUTATIONS') {
+        sqliteDb.exec('UPDATE outbox_mutations SET status = \'pending\' WHERE status = \'in_flight\'')
         respond({ id, ok: true, data: { success: true } })
+        return
       }
-      catch (err) {
-        sqliteDb.exec('ROLLBACK;')
-        throw err
-      }
-      return
-    }
 
-    if (type === 'SET_DEVICE_ID') {
-      await dbReadyPromise
-      const newDeviceId = String(payload?.deviceId || '').trim()
-      if (newDeviceId) {
-        tenantMeta = { ...tenantMeta, deviceId: newDeviceId }
-        sqliteDb.exec({
-          sql: `UPDATE farm_settings SET device_id = ? WHERE id = 'default'`,
-          bind: [newDeviceId],
+      if (type === 'GET_LAST_PULLED_VERSION') {
+        const rows = sqliteDb.exec({
+          sql: 'SELECT last_pulled_version, last_pulled_at FROM sync_state WHERE id = \'default\'',
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        }) as Array<{ last_pulled_version: number, last_pulled_at: string | null }>
+        const row = rows[0]
+        respond({
+          id,
+          ok: true,
+          data: {
+            lastPulledVersion: Number(row?.last_pulled_version ?? 0),
+            lastPulledAt: row?.last_pulled_at || null,
+          },
         })
+        return
       }
-      respond({ id, ok: true, data: { deviceId: tenantMeta.deviceId } })
-      return
-    }
 
-    if (type === 'RAW_QUERY') {
-      await dbReadyPromise
-      const rows = sqliteDb.exec({
-        sql: payload.sql,
-        bind: payload.bind || [],
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      })
-      respond({ id, ok: true, data: rows })
-      return
-    }
+      if (type === 'APPLY_REMOTE_CHANGES') {
+        const changes = payload?.changes || []
+        const latestVersion = Number(payload?.latestVersion ?? 0)
 
-    throw new Error(`Unsupported worker message type: ${type}`)
+        sqliteDb.exec('BEGIN TRANSACTION;')
+        try {
+          const result = await applyRemoteChangesOps(
+            createSqliteDriver(),
+            changes,
+            latestVersion,
+            (patch) => {
+              tenantMeta = { ...tenantMeta, ...patch }
+            },
+          )
+          sqliteDb.exec('COMMIT;')
+          respond({ id, ok: true, data: result })
+        }
+        catch (err) {
+          sqliteDb.exec('ROLLBACK;')
+          throw err
+        }
+        return
+      }
+
+      if (type === 'UPDATE_SYNC_STATE') {
+        const now = new Date().toISOString()
+        const sets: string[] = ['updated_at = ?']
+        const binds: any[] = [now]
+        if (payload?.status !== undefined) {
+          sets.push('status = ?')
+          binds.push(payload.status)
+        }
+        if (payload?.lastError !== undefined) {
+          sets.push('last_error = ?')
+          binds.push(payload.lastError)
+        }
+        if (payload?.tenantId !== undefined) {
+          sets.push('tenant_id = ?')
+          binds.push(payload.tenantId)
+        }
+        if (payload?.cloudUrl !== undefined) {
+          sets.push('cloud_url = ?')
+          binds.push(payload.cloudUrl)
+        }
+        if (payload?.cloudToken !== undefined) {
+          sets.push('cloud_token = ?')
+          binds.push(payload.cloudToken)
+        }
+        if (payload?.lastPulledVersion !== undefined) {
+          sets.push('last_pulled_version = ?')
+          binds.push(Number(payload.lastPulledVersion))
+        }
+        if (payload?.lastPulledAt !== undefined) {
+          sets.push('last_pulled_at = ?')
+          binds.push(payload.lastPulledAt)
+        }
+        if (payload?.lastPushedAt !== undefined) {
+          sets.push('last_pushed_at = ?')
+          binds.push(payload.lastPushedAt)
+        }
+        if (payload?.needsReconcile !== undefined) {
+          sets.push('needs_reconcile = ?')
+          binds.push(payload.needsReconcile ? 1 : 0)
+        }
+        if (payload?.ownerUid !== undefined) {
+          sets.push('owner_uid = ?')
+          binds.push(payload.ownerUid)
+        }
+        binds.push('default')
+        sqliteDb.exec({
+          sql: `UPDATE sync_state SET ${sets.join(', ')} WHERE id = ?`,
+          bind: binds,
+        })
+        respond({ id, ok: true, data: { success: true } })
+        return
+      }
+
+      if (type === 'MARK_SNAPSHOT_EXPORTED') {
+        const now = new Date().toISOString()
+        const baseVersion = Number(payload?.baseVersion ?? 0)
+        sqliteDb.exec('BEGIN TRANSACTION;')
+        try {
+          sqliteDb.exec('DELETE FROM outbox_mutations;')
+          sqliteDb.exec({
+            sql: `UPDATE sync_state SET last_pulled_version = ?, last_pushed_at = ?, status = 'synced', last_error = NULL, updated_at = ? WHERE id = 'default'`,
+            bind: [baseVersion, now, now],
+          })
+          sqliteDb.exec('COMMIT;')
+          respond({ id, ok: true, data: { success: true } })
+        }
+        catch (err) {
+          sqliteDb.exec('ROLLBACK;')
+          throw err
+        }
+        return
+      }
+
+      if (type === 'SET_DEVICE_ID') {
+        const newDeviceId = String(payload?.deviceId || '').trim()
+        if (newDeviceId) {
+          tenantMeta = { ...tenantMeta, deviceId: newDeviceId }
+          sqliteDb.exec({
+            sql: `UPDATE farm_settings SET device_id = ? WHERE id = 'default'`,
+            bind: [newDeviceId],
+          })
+        }
+        respond({ id, ok: true, data: { deviceId: tenantMeta.deviceId } })
+        return
+      }
+
+      if (type === 'RAW_QUERY') {
+        const rows = sqliteDb.exec({
+          sql: payload.sql,
+          bind: payload.bind || [],
+          rowMode: 'object',
+          returnValue: 'resultRows',
+        })
+        respond({ id, ok: true, data: rows })
+        return
+      }
+
+      throw new Error(`Unsupported worker message type: ${type}`)
+    })
   }
   catch (err: any) {
     if (err instanceof CoreApiError) {

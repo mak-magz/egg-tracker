@@ -17,6 +17,51 @@ export interface LocalSqlDriver {
   query: <T = Record<string, any>>(sql: string, bind?: any[]) => Promise<T[]> | T[]
 }
 
+export interface AtomicSqlDriver {
+  exec: (sql: string, bind?: any[]) => Promise<void> | void
+}
+
+let defaultAtomicQueue: Promise<unknown> = Promise.resolve()
+
+/**
+ * Serializes mutations and wraps both the domain write and outbox insert in a single SQLite
+ * IMMEDIATE transaction. Rolls back on any error (including outbox write failure) and never
+ * leaves the serialization queue in a rejected state.
+ */
+export async function runSerializedAtomicMutation<T>(
+  driver: AtomicSqlDriver,
+  fn: () => Promise<T> | T,
+  queue?: { tail: Promise<unknown> },
+): Promise<T> {
+  const run = async (): Promise<T> => {
+    await driver.exec('BEGIN IMMEDIATE;')
+    try {
+      const result = await fn()
+      await driver.exec('COMMIT;')
+      return result
+    }
+    catch (err) {
+      try {
+        await driver.exec('ROLLBACK;')
+      }
+      catch {
+        // Ignore rollback errors if SQLite already aborted the transaction
+      }
+      throw err
+    }
+  }
+
+  if (queue) {
+    const next = queue.tail.then(run, run)
+    queue.tail = next.catch(() => {})
+    return next
+  }
+
+  const next = defaultAtomicQueue.then(run, run)
+  defaultAtomicQueue = next.catch(() => {})
+  return next
+}
+
 export interface OutboxMutationRow {
   id: string
   device_id: string

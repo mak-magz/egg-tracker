@@ -304,71 +304,97 @@ describe('Tier 2: Real Local LibSQL Sync Integration', () => {
   })
 
   it('7. prevents production duplication when snapshot includes productionSubmissions and a racing push replays the same submissionId', async () => {
-    // Simulate Browser 1 logging 1 tray (30 eggs) with submissionId 'sub-race-tray1' and uploading snapshot
-    const snapshotWithSubmission = {
-      deviceId: 'D1',
-      farmSettings: {
-        name: 'Test Farm',
-        eggsPerTray: 30,
-        currency: 'PHP',
-      },
-      sizes: [
-        { id: 'size-small', name: 'Small', sortOrder: 0, colorSlot: 0, archivedAt: null },
-        { id: 'size-medium', name: 'Medium', sortOrder: 1, colorSlot: 1, archivedAt: null },
-        { id: 'size-large', name: 'Large', sortOrder: 2, colorSlot: 2, archivedAt: null },
-      ],
-      production: [
-        { id: 'prod-row-1', producedOn: '2026-11-12', sizeId: 'size-large', quality: 'good' as const, eggs: 30 },
-      ],
-      productionSubmissions: [
-        { id: 'sub-race-tray1', producedOn: '2026-11-12', hadBefore: false },
-      ],
+    const freshDbFile = 'local-tenant-test-sync-snap7.db'
+    for (const f of [freshDbFile, `${freshDbFile}-wal`, `${freshDbFile}-shm`]) {
+      if (existsSync(f)) rmSync(f, { force: true })
     }
 
-    const snapRes = await applyFarmSnapshot(tenantDb, snapshotWithSubmission)
-    expect(snapRes.success).toBe(true)
+    const freshClient = createClient({ url: `file:${freshDbFile}` })
+    try {
+      await initTenantDbSchema(freshClient)
+      const freshDrizzle = drizzle(freshClient, { schema: tenantSchema })
+      const freshAdapter = createDrizzleBackedClient(freshDrizzle, { ...tenantMeta, tenantId: 'test-farm-snap7' }) as unknown as TenantClient
+      const freshTenantDb = createTenantDbFromClient(freshAdapter, 'test-farm-snap7')
 
-    // Verify production has exactly 30 eggs (1 tray)
-    const prodBefore = await drizzleDb.select().from(tenantSchema.production).where(eq(tenantSchema.production.producedOn, '2026-11-12'))
-    expect(prodBefore).toHaveLength(1)
-    expect(prodBefore[0].eggs).toBe(30)
-
-    // Verify change_log was reset to only the snapshot baseline entry
-    const logsAfterSnap = await drizzleDb.select().from(tenantSchema.changeLog)
-    expect(logsAfterSnap).toHaveLength(1)
-    expect(logsAfterSnap[0].entityType).toBe('snapshot')
-
-    // Now simulate a racing sync_push replaying the exact same log_production mutation ('sub-race-tray1')
-    const pushRes = await applySyncPush(tenantDb, {
-      deviceId: 'D1',
-      mutations: [
-        {
-          id: 'mut-race-1',
-          type: 'log_production',
-          occurredAt: '2026-11-12T08:00:00.000Z',
-          payload: {
-            submissionId: 'sub-race-tray1',
-            date: '2026-11-12',
-            good: [{ sizeId: 'size-large', eggs: 30 }],
-            rejects: 0,
-          },
+      // Simulate Browser 1 logging 1 tray (30 eggs) with submissionId 'sub-race-tray1' and uploading snapshot
+      const snapshotWithSubmission = {
+        deviceId: 'D1',
+        farmSettings: {
+          name: 'Test Farm',
+          eggsPerTray: 30,
+          currency: 'PHP',
         },
-      ],
-    })
+        sizes: [
+          { id: 'size-small', name: 'Small', sortOrder: 0, colorSlot: 0, archivedAt: null },
+          { id: 'size-medium', name: 'Medium', sortOrder: 1, colorSlot: 1, archivedAt: null },
+          { id: 'size-large', name: 'Large', sortOrder: 2, colorSlot: 2, archivedAt: null },
+        ],
+        production: [
+          { id: 'prod-row-1', producedOn: '2026-11-12', sizeId: 'size-large', quality: 'good' as const, eggs: 30 },
+        ],
+        productionSubmissions: [
+          { id: 'sub-race-tray1', producedOn: '2026-11-12', hadBefore: false },
+        ],
+      }
 
-    expect(pushRes.results).toHaveLength(1)
-    expect(pushRes.results[0].status).toBe('applied')
+      const snapRes = await applyFarmSnapshot(freshTenantDb, snapshotWithSubmission)
+      expect(snapRes.success).toBe(true)
 
-    // CRITICAL INVARIANT: Production must still be 30 eggs (1 tray), NEVER 60 eggs (2 trays)!
-    const prodAfter = await drizzleDb.select().from(tenantSchema.production).where(eq(tenantSchema.production.producedOn, '2026-11-12'))
-    expect(prodAfter).toHaveLength(1)
-    expect(prodAfter[0].eggs).toBe(30)
+      // Verify production has exactly 30 eggs (1 tray)
+      const prodBefore = await freshDrizzle.select().from(tenantSchema.production).where(eq(tenantSchema.production.producedOn, '2026-11-12'))
+      expect(prodBefore).toHaveLength(1)
+      expect(prodBefore[0].eggs).toBe(30)
 
-    // Verify exportTenantSnapshot includes productionSubmissions for Browser 2 login hydration
-    const exported = await exportTenantSnapshot(tenantDb)
-    expect(exported.snapshot.productionSubmissions).toEqual([
-      { id: 'sub-race-tray1', producedOn: '2026-11-12', hadBefore: false },
-    ])
+      // Verify change_log was initialized to only the snapshot baseline entry
+      const logsAfterSnap = await freshDrizzle.select().from(tenantSchema.changeLog)
+      expect(logsAfterSnap).toHaveLength(1)
+      expect(logsAfterSnap[0].entityType).toBe('snapshot')
+
+      // Now simulate a racing sync_push replaying the exact same log_production mutation ('sub-race-tray1')
+      const pushRes = await applySyncPush(freshTenantDb, {
+        deviceId: 'D1',
+        mutations: [
+          {
+            id: 'mut-race-1',
+            type: 'log_production',
+            occurredAt: '2026-11-12T08:00:00.000Z',
+            payload: {
+              submissionId: 'sub-race-tray1',
+              date: '2026-11-12',
+              good: [{ sizeId: 'size-large', eggs: 30 }],
+              rejects: 0,
+            },
+          },
+        ],
+      })
+
+      expect(pushRes.results).toHaveLength(1)
+      expect(pushRes.results[0].status).toBe('applied')
+
+      // CRITICAL INVARIANT: Production must still be 30 eggs (1 tray), NEVER 60 eggs (2 trays)!
+      const prodAfter = await freshDrizzle.select().from(tenantSchema.production).where(eq(tenantSchema.production.producedOn, '2026-11-12'))
+      expect(prodAfter).toHaveLength(1)
+      expect(prodAfter[0].eggs).toBe(30)
+
+      // Verify exportTenantSnapshot includes productionSubmissions for Browser 2 login hydration
+      const exported = await exportTenantSnapshot(freshTenantDb)
+      expect(exported.snapshot.productionSubmissions).toEqual([
+        { id: 'sub-race-tray1', producedOn: '2026-11-12', hadBefore: false },
+      ])
+    }
+    finally {
+      freshClient.close()
+      for (const f of [freshDbFile, `${freshDbFile}-wal`, `${freshDbFile}-shm`]) {
+        if (existsSync(f)) {
+          try {
+            rmSync(f, { force: true })
+          }
+          catch {
+            // Ignore Windows file lock cleanup delay
+          }
+        }
+      }
+    }
   })
 
   it('8. rejects duplicate client creation with structured code TM020, reason duplicate_name, and PII-free telemetry', async () => {
@@ -501,5 +527,89 @@ describe('Tier 2: Real Local LibSQL Sync Integration', () => {
         .set({ archivedAt: null })
         .where(eq(tenantSchema.sizes.id, activeSizes[i].id))
     }
+  })
+
+  it('11. rejects re-applying farm snapshot on an already-populated tenant with 409 conflict without wiping data', async () => {
+    const logsBefore = await drizzleDb.select().from(tenantSchema.changeLog)
+    expect(logsBefore.length).toBeGreaterThan(0)
+
+    await expect(applyFarmSnapshot(tenantDb, {
+      deviceId: 'D1',
+      farmSettings: { name: 'Overwrite Attempt', eggsPerTray: 30, currency: 'PHP' },
+      sizes: [{ id: 'size-overwrite', name: 'Overwrite', sortOrder: 0, colorSlot: 0, archivedAt: null }],
+    })).rejects.toMatchObject({
+      statusCode: 409,
+      data: { code: 'conflict' },
+    })
+
+    const logsAfter = await drizzleDb.select().from(tenantSchema.changeLog)
+    expect(logsAfter.length).toBe(logsBefore.length)
+  })
+
+  it('12. resolves LWW for update_sale and accepts LWW winners even when client version lags behind server', async () => {
+    const [saleRow] = await drizzleDb.select().from(tenantSchema.sales).where(eq(tenantSchema.sales.id, 'sale-d1-1'))
+    expect(saleRow).toBeDefined()
+
+    // Bump server sale version & updatedAt via a newer edit
+    const t1 = new Date(Date.now() + 10_000).toISOString()
+    const firstPush = await applySyncPush(tenantDb, {
+      deviceId: 'D1',
+      mutations: [{
+        id: 'mut-sale-lww-1',
+        type: 'update_sale',
+        occurredAt: t1,
+        payload: {
+          id: 'sale-d1-1',
+          type: 'on_site',
+          saleDate: '2026-11-06',
+          clientId: null,
+          version: saleRow.version,
+          lines: [{ sizeId: 'size-small', eggs: 45, pricePerTray: 205 }],
+        },
+      }],
+    })
+    expect(firstPush.results[0]?.status).toBe('applied')
+
+    // Stale offline edit (occurredAt older than server updatedAt) is rejected as conflict_lww
+    const staleSalePush = await applySyncPush(tenantDb, {
+      deviceId: 'D2',
+      mutations: [{
+        id: 'mut-sale-lww-stale',
+        type: 'update_sale',
+        occurredAt: '2020-01-01T00:00:00.000Z',
+        payload: {
+          id: 'sale-d1-1',
+          type: 'on_site',
+          saleDate: '2026-11-06',
+          clientId: null,
+          version: saleRow.version,
+          lines: [{ sizeId: 'size-small', eggs: 15, pricePerTray: 190 }],
+        },
+      }],
+    })
+    expect(staleSalePush.results[0]?.status).toBe('conflict_lww')
+
+    // Newer offline edit with LAGGING version (still saleRow.version, NOT bumped version!) wins LWW and applies cleanly
+    const t2 = new Date(Date.now() + 120_000).toISOString()
+    const winningPush = await applySyncPush(tenantDb, {
+      deviceId: 'D2',
+      mutations: [{
+        id: 'mut-sale-lww-win',
+        type: 'update_sale',
+        occurredAt: t2,
+        payload: {
+          id: 'sale-d1-1',
+          type: 'on_site',
+          saleDate: '2026-11-06',
+          clientId: null,
+          version: saleRow.version,
+          lines: [{ sizeId: 'size-small', eggs: 60, pricePerTray: 215 }],
+        },
+      }],
+    })
+    expect(winningPush.results[0]?.status).toBe('applied')
+
+    const [updatedSale] = await drizzleDb.select().from(tenantSchema.sales).where(eq(tenantSchema.sales.id, 'sale-d1-1'))
+    expect(updatedSale.version).toBe(saleRow.version + 2)
   })
 })

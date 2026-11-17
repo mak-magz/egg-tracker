@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { ref } from 'vue'
 import type { DiscardMutationResult, FailedOutboxMutation, LocalDataSummary } from '#shared/types/api'
 import type { WorkerRequest, WorkerResponse } from './worker'
 
@@ -14,6 +15,9 @@ function toCloneable<T>(val: T): T {
 }
 
 export class LocalWorkerClient {
+  public readonly opfsLocked = ref(false)
+  public readonly opfsLockRetrying = ref(false)
+
   private worker: Worker | null = null
   private pending = new Map<string, {
     resolve: (value: any) => void
@@ -22,6 +26,16 @@ export class LocalWorkerClient {
   }>()
 
   private initPromise: Promise<void> | null = null
+  private beforeUnloadRegistered = false
+
+  private handleBeforeUnload = () => {
+    try {
+      this.worker?.terminate()
+    }
+    catch {
+      // ignore
+    }
+  }
 
   private send<T = any>(request: WorkerRequest, timeoutMs = 30000): Promise<T> {
     const worker = this.worker
@@ -85,14 +99,10 @@ export class LocalWorkerClient {
         })
 
         // Terminate worker synchronously on page unload so OPFS sync access handles are promptly released
-        window.addEventListener('beforeunload', () => {
-          try {
-            this.worker?.terminate()
-          }
-          catch {
-            // ignore
-          }
-        })
+        if (!this.beforeUnloadRegistered) {
+          this.beforeUnloadRegistered = true
+          window.addEventListener('beforeunload', this.handleBeforeUnload)
+        }
 
         this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
           const { id, ok, data, error } = event.data
@@ -106,6 +116,9 @@ export class LocalWorkerClient {
             handler.resolve(data)
           }
           else {
+            if ((error?.code as string | undefined) === 'OPFS_LOCKED') {
+              this.opfsLocked.value = true
+            }
             handler.reject(error)
           }
         }
@@ -128,8 +141,16 @@ export class LocalWorkerClient {
 
         // Verify with PING directly without calling callWorker / awaiting init()
         this.send({ id: crypto.randomUUID(), type: 'PING' }, 10000)
-          .then(() => resolve())
-          .catch(err => reject(err))
+          .then(() => {
+            this.opfsLocked.value = false
+            resolve()
+          })
+          .catch((err) => {
+            if (err?.code === 'OPFS_LOCKED') {
+              this.opfsLocked.value = true
+            }
+            reject(err)
+          })
       }
       catch (err) {
         console.error('[local-worker] Failed to spawn worker:', err)
@@ -138,6 +159,38 @@ export class LocalWorkerClient {
     })
 
     return this.initPromise
+  }
+
+  async retryOpfsLock(): Promise<boolean> {
+    if (this.opfsLockRetrying.value) return false
+    this.opfsLockRetrying.value = true
+    try {
+      for (const [id, handler] of this.pending.entries()) {
+        clearTimeout(handler.timer)
+        handler.reject(new Error('Worker restarted for OPFS lock retry'))
+        this.pending.delete(id)
+      }
+      try {
+        this.worker?.terminate()
+      }
+      catch {
+        // ignore
+      }
+      this.worker = null
+      this.initPromise = null
+      await this.init()
+      this.opfsLocked.value = false
+      return true
+    }
+    catch (err: any) {
+      if (err?.code === 'OPFS_LOCKED') {
+        this.opfsLocked.value = true
+      }
+      return false
+    }
+    finally {
+      this.opfsLockRetrying.value = false
+    }
   }
 
   async callWorker<T = any>(

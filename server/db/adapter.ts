@@ -86,19 +86,38 @@ interface LwwCheckTarget {
   getId: (payload: any) => string | undefined
 }
 
+interface LwwCheckTarget {
+  table: any
+  hasVersion?: boolean
+  getId: (payload: any) => string | undefined
+}
+
 const LWW_MUTATION_TARGETS: Readonly<Record<string, LwwCheckTarget>> = {
   update_client: {
     table: schema.clients,
+    hasVersion: true,
     getId: p => p?.clientId || p?.id,
   },
   update_order: {
     table: schema.orders,
+    hasVersion: true,
     getId: p => p?.orderId || p?.id,
+  },
+  update_sale: {
+    table: schema.sales,
+    hasVersion: true,
+    getId: p => p?.saleId || p?.sale_id || p?.id,
   },
   rename_size: {
     table: schema.sizes,
+    hasVersion: false,
     getId: p => p?.sizeId || p?.id,
   },
+}
+
+interface LwwCheckResult {
+  conflict: boolean
+  existingVersion?: number
 }
 
 async function checkLwwConflict(
@@ -106,19 +125,30 @@ async function checkLwwConflict(
   mutationType: string,
   payload: any,
   occurredAt: string,
-): Promise<boolean> {
+): Promise<LwwCheckResult> {
   const target = LWW_MUTATION_TARGETS[mutationType]
-  if (!target) return false
+  if (!target) return { conflict: false }
 
   const id = target.getId(payload)
-  if (!id) return false
+  if (!id) return { conflict: false }
 
-  const [existing] = await db
-    .select({ updatedAt: target.table.updatedAt })
-    .from(target.table)
-    .where(eq(target.table.id, id))
+  const [existing] = target.hasVersion
+    ? await db
+        .select({ updatedAt: target.table.updatedAt, version: target.table.version })
+        .from(target.table)
+        .where(eq(target.table.id, id))
+    : await db
+        .select({ updatedAt: target.table.updatedAt })
+        .from(target.table)
+        .where(eq(target.table.id, id))
 
-  return Boolean(existing && existing.updatedAt > occurredAt)
+  if (!existing) return { conflict: false }
+  if (existing.updatedAt > occurredAt) return { conflict: true }
+
+  return {
+    conflict: false,
+    existingVersion: target.hasVersion && 'version' in existing ? Number(existing.version) : undefined,
+  }
 }
 
 interface ChangeLogEntry {
@@ -263,33 +293,72 @@ async function recordSyncRejection(
   }
 }
 
+function parseSizeDefaultPrice(raw: unknown, allowUndefined: true): number | null | undefined
+function parseSizeDefaultPrice(raw: unknown, allowUndefined: false): number | null
+function parseSizeDefaultPrice(raw: unknown, allowUndefined: boolean): number | null | undefined {
+  if (raw === undefined) return allowUndefined ? undefined : null
+  if (raw === null) return null
+  if (typeof raw === 'boolean') throw new TmError('TM005', 'invalid default price')
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0 || n > 9999.99 || Math.round(n * 100) / 100 !== n) {
+    throw new TmError('TM005', 'invalid default price')
+  }
+  return n
+}
+
+function assertValidLineInputs(sizeIds: unknown, eggs: unknown, prices: unknown): asserts sizeIds is string[] {
+  if (
+    !Array.isArray(sizeIds)
+    || !Array.isArray(eggs)
+    || !Array.isArray(prices)
+    || sizeIds.length !== eggs.length
+    || sizeIds.length !== prices.length
+    || sizeIds.some(s => typeof s !== 'string' || !s)
+    || eggs.some(e => typeof e !== 'number' || !Number.isFinite(e))
+    || prices.some(p => typeof p !== 'number' || !Number.isFinite(p))
+  ) {
+    throw new TmError('TM005', 'malformed lines')
+  }
+}
+
 export function createDrizzleBackedClient(
   drizzleDb: BaseSQLiteDatabase<'async', any, typeof schema>,
-  tenantMeta: TenantMeta,
+  tenantMetaOrGetter: TenantMeta | (() => TenantMeta),
 ) {
-  const deviceId = tenantMeta.deviceId || 'D1'
+  const getMeta = (): TenantMeta => (typeof tenantMetaOrGetter === 'function' ? tenantMetaOrGetter() : tenantMetaOrGetter)
 
   async function getNextSaleNumber(explicitNumber?: string | number): Promise<string> {
     if (explicitNumber !== undefined && explicitNumber !== null && String(explicitNumber).trim() !== '') {
       return String(explicitNumber).trim()
     }
     const now = new Date().toISOString()
+    const deviceId = getMeta().deviceId || 'D1'
     try {
-      const [counter] = await drizzleDb.select().from(schema.localCounters).where(eq(schema.localCounters.id, 'sales'))
-      const nextNum = counter?.nextNumber ?? 1
-      if (counter) {
-        await drizzleDb.update(schema.localCounters).set({ nextNumber: nextNum + 1, updatedAt: now }).where(eq(schema.localCounters.id, 'sales'))
-      }
-      else {
-        await drizzleDb.insert(schema.localCounters).values({ id: 'sales', nextNumber: nextNum + 1, updatedAt: now })
-      }
-      return formatSequenceNumber(deviceId, nextNum)
+      const [row] = await drizzleDb
+        .insert(schema.localCounters)
+        .values({ id: 'sales', nextNumber: 2, updatedAt: now })
+        .onConflictDoUpdate({
+          target: schema.localCounters.id,
+          set: {
+            nextNumber: sql`${schema.localCounters.nextNumber} + 1`,
+            updatedAt: now,
+          },
+        })
+        .returning({ nextNumber: schema.localCounters.nextNumber })
+      const assigned = (row?.nextNumber ?? 2) - 1
+      return formatSequenceNumber(deviceId, assigned)
     }
     catch {
-      const [counter] = await drizzleDb.select().from(schema.saleCounters).where(eq(schema.saleCounters.id, 1))
-      const nextNum = counter?.nextNumber ?? 1
-      await drizzleDb.update(schema.saleCounters).set({ nextNumber: nextNum + 1, updatedAt: now }).where(eq(schema.saleCounters.id, 1))
-      return formatSequenceNumber(deviceId, nextNum)
+      const [row] = await drizzleDb
+        .update(schema.saleCounters)
+        .set({
+          nextNumber: sql`${schema.saleCounters.nextNumber} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(schema.saleCounters.id, 1))
+        .returning({ nextNumber: schema.saleCounters.nextNumber })
+      const assigned = (row?.nextNumber ?? 2) - 1
+      return formatSequenceNumber(deviceId, assigned)
     }
   }
 
@@ -298,22 +367,33 @@ export function createDrizzleBackedClient(
       return String(explicitNumber).trim()
     }
     const now = new Date().toISOString()
+    const deviceId = getMeta().deviceId || 'D1'
     try {
-      const [counter] = await drizzleDb.select().from(schema.localCounters).where(eq(schema.localCounters.id, 'orders'))
-      const nextNum = counter?.nextNumber ?? 1
-      if (counter) {
-        await drizzleDb.update(schema.localCounters).set({ nextNumber: nextNum + 1, updatedAt: now }).where(eq(schema.localCounters.id, 'orders'))
-      }
-      else {
-        await drizzleDb.insert(schema.localCounters).values({ id: 'orders', nextNumber: nextNum + 1, updatedAt: now })
-      }
-      return formatSequenceNumber(deviceId, nextNum)
+      const [row] = await drizzleDb
+        .insert(schema.localCounters)
+        .values({ id: 'orders', nextNumber: 2, updatedAt: now })
+        .onConflictDoUpdate({
+          target: schema.localCounters.id,
+          set: {
+            nextNumber: sql`${schema.localCounters.nextNumber} + 1`,
+            updatedAt: now,
+          },
+        })
+        .returning({ nextNumber: schema.localCounters.nextNumber })
+      const assigned = (row?.nextNumber ?? 2) - 1
+      return formatSequenceNumber(deviceId, assigned)
     }
     catch {
-      const [counter] = await drizzleDb.select().from(schema.orderCounters).where(eq(schema.orderCounters.id, 1))
-      const nextNum = counter?.nextNumber ?? 1
-      await drizzleDb.update(schema.orderCounters).set({ nextNumber: nextNum + 1, updatedAt: now }).where(eq(schema.orderCounters.id, 1))
-      return formatSequenceNumber(deviceId, nextNum)
+      const [row] = await drizzleDb
+        .update(schema.orderCounters)
+        .set({
+          nextNumber: sql`${schema.orderCounters.nextNumber} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(schema.orderCounters.id, 1))
+        .returning({ nextNumber: schema.orderCounters.nextNumber })
+      const assigned = (row?.nextNumber ?? 2) - 1
+      return formatSequenceNumber(deviceId, assigned)
     }
   }
 
@@ -748,6 +828,7 @@ export function createDrizzleBackedClient(
         if (eggsPerTray !== undefined) patch.eggsPerTray = eggsPerTray
         if (currency) patch.currency = currency
 
+        const meta = getMeta()
         const [existing] = await drizzleDb.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
         if (existing) {
           await drizzleDb.update(schema.farmSettings).set(patch).where(eq(schema.farmSettings.id, 'default'))
@@ -755,27 +836,27 @@ export function createDrizzleBackedClient(
         else {
           await drizzleDb.insert(schema.farmSettings).values({
             id: 'default',
-            farmName: farmName ?? tenantMeta.name,
-            eggsPerTray: eggsPerTray ?? tenantMeta.eggsPerTray,
-            currency: currency ?? tenantMeta.currency,
-            deviceId: tenantMeta.deviceId ?? 'D1',
+            farmName: farmName ?? meta.name,
+            eggsPerTray: eggsPerTray ?? meta.eggsPerTray,
+            currency: currency ?? meta.currency,
+            deviceId: meta.deviceId ?? 'D1',
             onboardingCompleted: true,
             createdAt: now,
             updatedAt: now,
           })
         }
 
-        if (farmName) tenantMeta.name = farmName
-        if (eggsPerTray !== undefined) tenantMeta.eggsPerTray = eggsPerTray
-        if (currency) tenantMeta.currency = currency
+        if (farmName) meta.name = farmName
+        if (eggsPerTray !== undefined) meta.eggsPerTray = eggsPerTray
+        if (currency) meta.currency = currency
 
         const sizeRows = await drizzleDb.select().from(schema.sizes)
         return {
-          id: tenantMeta.tenantId,
-          name: tenantMeta.name,
-          eggsPerTray: tenantMeta.eggsPerTray,
-          currency: tenantMeta.currency,
-          deviceId: tenantMeta.deviceId ?? 'D1',
+          id: meta.tenantId,
+          name: meta.name,
+          eggsPerTray: meta.eggsPerTray,
+          currency: meta.currency,
+          deviceId: meta.deviceId ?? 'D1',
           onboardingCompleted: true,
           sizes: toFarmSizes(sizeRows.map(s => ({
             id: s.id,
@@ -1017,7 +1098,7 @@ export function createDrizzleBackedClient(
         const maxSort = allSizes.reduce((m, s) => Math.max(m, s.sortOrder), -1)
         const id = (args.p_size_id as string) || generateUuid()
         const now = new Date().toISOString()
-        const defaultPrice = args.p_default_price !== undefined ? (args.p_default_price !== null ? Number(args.p_default_price) : null) : null
+        const defaultPrice = parseSizeDefaultPrice(args.p_default_price, false)
 
         await drizzleDb.insert(schema.sizes).values({ id, name, sortOrder: maxSort + 1, colorSlot, defaultPrice, archivedAt: null, createdAt: now, updatedAt: now })
         await drizzleDb.insert(schema.sizeSubmissions).values({ id: subId, sizeId: id, name, createdAt: now, updatedAt: now })
@@ -1031,7 +1112,7 @@ export function createDrizzleBackedClient(
         if (typeof rawName !== 'string' || rawName.length > 200) throw new TmError('TM008', 'size name invalid')
         const name = normalizeSizeName(rawName)
         if (!name || name.length > 40) throw new TmError('TM008', 'size name invalid')
-        const defaultPrice = args.p_default_price !== undefined ? (args.p_default_price !== null ? Number(args.p_default_price) : null) : undefined
+        const defaultPrice = parseSizeDefaultPrice(args.p_default_price, true)
 
         const allSizes = await drizzleDb.select().from(schema.sizes)
         const target = allSizes.find(s => s.id === sizeId)
@@ -1217,6 +1298,7 @@ export function createDrizzleBackedClient(
         const explicitSaleNumber = args.p_sale_number as string | number | undefined
 
         if (!subId || !saleDate || !['delivery', 'on_site'].includes(type)) throw new TmError('TM005', 'malformed sale')
+        assertValidLineInputs(sizeIds, eggs, prices)
         const sortedTriples = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]!, price: prices[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
         const hash = sha256Hex(`${type}\u001F${clientId ?? ''}\u001F${saleDate}\u001F${sortedTriples.map(t => `${t.sid}:${t.eggs}:${t.price.toFixed(2)}`).join('\u001E')}`)
 
@@ -1234,11 +1316,12 @@ export function createDrizzleBackedClient(
         const saleNumber = await getNextSaleNumber(explicitSaleNumber)
         const now = new Date().toISOString()
         const saleId = (args.p_sale_id as string) || generateUuid()
+        const eggsPerTray = getMeta().eggsPerTray
 
         await drizzleDb.insert(schema.sales).values({ id: saleId, saleNumber, clientId, type, saleDate, orderId: null, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
         for (let i = 0; i < sizeIds.length; i++) {
           const p = Math.round(prices[i]! * 100) / 100
-          const lt = computeLineTotal(p, eggs[i]!, tenantMeta.eggsPerTray)
+          const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
           await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, createdAt: now, updatedAt: now })
         }
         await drizzleDb.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
@@ -1257,6 +1340,7 @@ export function createDrizzleBackedClient(
         const confirmShortfall = Boolean(args.p_confirm_shortfall)
 
         if (!saleId || version === null || version === undefined || !saleDate) throw new TmError('TM005', 'malformed update')
+        assertValidLineInputs(sizeIds, eggs, prices)
         const [cur] = await drizzleDb.select().from(schema.sales).where(eq(schema.sales.id, saleId))
         if (!cur) throw new TmError('TM027', 'unknown sale')
         if (cur.voidedAt !== null) throw new TmError('TM043', 'sale voided')
@@ -1305,11 +1389,12 @@ export function createDrizzleBackedClient(
         const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
         await drizzleDb.delete(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
         const now = new Date().toISOString()
+        const eggsPerTray = getMeta().eggsPerTray
         for (const nl of newSorted) {
           const prevLine = oldLineMap.get(nl.sizeId)
           const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
             ? prevLine.lineTotal
-            : computeLineTotal(nl.pricePerTray, nl.eggs, tenantMeta.eggsPerTray)
+            : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
           await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
         }
         await drizzleDb.update(schema.sales).set({ clientId, type, saleDate, version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
@@ -1391,6 +1476,7 @@ export function createDrizzleBackedClient(
         const explicitOrderNumber = args.p_order_number as string | number | undefined
 
         if (!subId || !orderDate) throw new TmError('TM005', 'missing submission or date')
+        assertValidLineInputs(sizeIds, eggs, prices)
         const sortedTriples = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]!, price: prices[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
         const hash = sha256Hex(`order\u001F${clientId ?? ''}\u001F${orderDate}\u001F${wantedBy ?? ''}\u001F${sortedTriples.map(t => `${t.sid}:${t.eggs}:${t.price.toFixed(2)}`).join('\u001E')}`)
 
@@ -1408,6 +1494,7 @@ export function createDrizzleBackedClient(
         const orderNumber = await getNextOrderNumber(explicitOrderNumber)
         const now = new Date().toISOString()
         const orderId = (args.p_order_id as string) || generateUuid()
+        const eggsPerTray = getMeta().eggsPerTray
 
         await drizzleDb.insert(schema.orders).values({
           id: orderId,
@@ -1426,7 +1513,7 @@ export function createDrizzleBackedClient(
 
         for (let i = 0; i < sizeIds.length; i++) {
           const p = Math.round(prices[i]! * 100) / 100
-          const lt = computeLineTotal(p, eggs[i]!, tenantMeta.eggsPerTray)
+          const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
           await drizzleDb.insert(schema.orderLines).values({ orderId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
         }
         await drizzleDb.insert(schema.orderSubmissions).values({ id: subId, orderId, payloadHash: hash, createdAt: now, updatedAt: now })
@@ -1444,6 +1531,7 @@ export function createDrizzleBackedClient(
         const prices = args.p_prices as number[]
 
         if (!orderId || version === null || version === undefined || !orderDate) throw new TmError('TM005', 'malformed update_order')
+        assertValidLineInputs(sizeIds, eggs, prices)
         const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
         if (!cur) throw new TmError('TM044', 'unknown order')
         if (cur.status === 'cancelled' || cur.status === 'fulfilled') {
@@ -1487,11 +1575,12 @@ export function createDrizzleBackedClient(
         const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
         await drizzleDb.delete(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
         const now = new Date().toISOString()
+        const eggsPerTray = getMeta().eggsPerTray
         for (const nl of newSorted) {
           const prevLine = oldLineMap.get(nl.sizeId)
           const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
             ? prevLine.lineTotal
-            : computeLineTotal(nl.pricePerTray, nl.eggs, tenantMeta.eggsPerTray)
+            : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
           await drizzleDb.insert(schema.orderLines).values({ orderId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
         }
         const nextStatus = (await computeOrderStatus(orderId)) ?? cur.status
@@ -1554,7 +1643,16 @@ export function createDrizzleBackedClient(
         const confirmShortfall = Boolean(args.p_confirm_shortfall)
         const explicitSaleNumber = args.p_sale_number as string | number | undefined
 
-        if (!subId || !orderId || !deliveredDate || !Array.isArray(sizeIds) || !Array.isArray(eggs) || sizeIds.length !== eggs.length) {
+        if (
+          !subId
+          || !orderId
+          || !deliveredDate
+          || !Array.isArray(sizeIds)
+          || !Array.isArray(eggs)
+          || sizeIds.length !== eggs.length
+          || sizeIds.some(s => typeof s !== 'string' || !s)
+          || eggs.some(e => typeof e !== 'number' || !Number.isFinite(e))
+        ) {
           throw new TmError('TM005', 'malformed deliver')
         }
         const sortedPairs = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
@@ -1596,10 +1694,11 @@ export function createDrizzleBackedClient(
         const now = new Date().toISOString()
         const saleId = (args.p_sale_id as string) || generateUuid()
 
+        const eggsPerTray = getMeta().eggsPerTray
         await drizzleDb.insert(schema.sales).values({ id: saleId, saleNumber, clientId: cur.clientId, type: 'delivery', saleDate: deliveredDate, orderId, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
         for (let i = 0; i < sizeIds.length; i++) {
           const ol = oLineMap.get(sizeIds[i]!)!
-          const lt = computeLineTotal(ol.pricePerTray, eggs[i]!, tenantMeta.eggsPerTray)
+          const lt = computeLineTotal(ol.pricePerTray, eggs[i]!, eggsPerTray)
           await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: ol.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
         }
         await drizzleDb.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
@@ -1663,11 +1762,12 @@ export function createDrizzleBackedClient(
       }
 
       case 'sync_export_snapshot': {
+        const meta = getMeta()
         const [farmRow] = await drizzleDb.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
         const farmSettings = {
-          name: farmRow?.farmName ?? tenantMeta.name,
-          eggsPerTray: farmRow?.eggsPerTray ? Number(farmRow.eggsPerTray) : tenantMeta.eggsPerTray,
-          currency: farmRow?.currency ?? tenantMeta.currency,
+          name: farmRow?.farmName ?? meta.name,
+          eggsPerTray: farmRow?.eggsPerTray ? Number(farmRow.eggsPerTray) : meta.eggsPerTray,
+          currency: farmRow?.currency ?? meta.currency,
         }
 
         const sizeRows = await drizzleDb.select().from(schema.sizes).orderBy(asc(schema.sizes.sortOrder))
@@ -1762,7 +1862,7 @@ export function createDrizzleBackedClient(
         const latestVersion = lastLog?.version ?? 0
 
         const snapshot = {
-          deviceId: farmRow?.deviceId || tenantMeta.deviceId || 'D1',
+          deviceId: farmRow?.deviceId || meta.deviceId || 'D1',
           farmSettings,
           sizes,
           clients,
@@ -1780,285 +1880,343 @@ export function createDrizzleBackedClient(
 
       case 'sync_snapshot': {
         const snap = args.p_snapshot as any
+        const allowOverwrite = Boolean(args.p_allow_overwrite)
         const now = new Date().toISOString()
         const deviceId = snap.deviceId ?? 'D1'
+        const meta = getMeta()
 
-        // 0. Update farmSettings if provided
-        if (snap.farmSettings) {
-          const fs = snap.farmSettings
-          const farmName = fs.name ?? fs.farmName ?? fs.farm_name
-          const eggsPerTray = fs.eggsPerTray ?? fs.eggs_per_tray
-          const currency = fs.currency
-          await drizzleDb.insert(schema.farmSettings).values({
-            id: 'default',
-            farmName: farmName ?? tenantMeta.name,
-            eggsPerTray: eggsPerTray ?? tenantMeta.eggsPerTray,
-            currency: currency ?? tenantMeta.currency,
-            deviceId,
-            onboardingCompleted: true,
-            createdAt: now,
-            updatedAt: now,
-          }).onConflictDoUpdate({
-            target: schema.farmSettings.id,
-            set: {
-              ...(farmName ? { farmName } : {}),
-              ...(eggsPerTray !== undefined ? { eggsPerTray: Number(eggsPerTray) } : {}),
-              ...(currency ? { currency } : {}),
-              updatedAt: now,
-            },
-          })
-          if (farmName) tenantMeta.name = farmName
-          if (eggsPerTray !== undefined) tenantMeta.eggsPerTray = Number(eggsPerTray)
-          if (currency) tenantMeta.currency = currency
-        }
-
-        // 1. Bulk insert sizes
-        if (Array.isArray(snap.sizes) && snap.sizes.length > 0) {
-          const [prodCount] = await drizzleDb.select({ count: sql`COUNT(*)` }).from(schema.production)
-          const [saleCount] = await drizzleDb.select({ count: sql`COUNT(*)` }).from(schema.saleLines)
-          const [orderCount] = await drizzleDb.select({ count: sql`COUNT(*)` }).from(schema.orderLines)
-          if (Number(prodCount?.count ?? 0) === 0 && Number(saleCount?.count ?? 0) === 0 && Number(orderCount?.count ?? 0) === 0) {
-            await drizzleDb.delete(schema.sizeSubmissions)
-            await drizzleDb.delete(schema.sizes)
+        const baseVersion = await drizzleDb.transaction(async (tx) => {
+          // Guard against overwriting an already-populated cloud tenant
+          if (!allowOverwrite) {
+            const [logCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.changeLog)
+            const [prodCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.production)
+            const [clientCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.clients)
+            const [orderCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.orders)
+            const [saleCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.sales)
+            const hasExistingData = Number(logCount?.count ?? 0) > 0
+              || Number(prodCount?.count ?? 0) > 0
+              || Number(clientCount?.count ?? 0) > 0
+              || Number(orderCount?.count ?? 0) > 0
+              || Number(saleCount?.count ?? 0) > 0
+            if (hasExistingData) {
+              throw new TmError('TM056', 'snapshot cannot overwrite an already-populated tenant')
+            }
           }
 
-          const existingSizes = await drizzleDb.select().from(schema.sizes)
-          const usedSlots = new Set<number>(existingSizes.map(es => es.colorSlot))
-
-          for (const s of snap.sizes) {
-            const existingById = existingSizes.find(es => es.id === s.id)
-            const defaultPrice = s.defaultPrice !== undefined && s.defaultPrice !== null ? Number(s.defaultPrice) : null
-            let targetSlot = Number(s.colorSlot ?? 0)
-
-            const slotOwner = existingSizes.find(es => es.colorSlot === targetSlot && es.id !== s.id)
-            if (slotOwner) {
-              if (existingById) {
-                targetSlot = existingById.colorSlot
-              }
-              else {
-                let candidate = 0
-                while (usedSlots.has(candidate)) candidate++
-                targetSlot = candidate
-              }
-            }
-            usedSlots.add(targetSlot)
-
-            await drizzleDb.insert(schema.sizes).values({
-              id: s.id,
-              name: s.name,
-              sortOrder: s.sortOrder,
-              colorSlot: targetSlot,
-              archivedAt: s.archivedAt ?? null,
-              defaultPrice,
+          // 0. Update farmSettings if provided
+          let activeEggsPerTray = meta.eggsPerTray
+          if (snap.farmSettings) {
+            const fs = snap.farmSettings
+            const farmName = fs.name ?? fs.farmName ?? fs.farm_name
+            const eggsPerTray = fs.eggsPerTray ?? fs.eggs_per_tray
+            const currency = fs.currency
+            await tx.insert(schema.farmSettings).values({
+              id: 'default',
+              farmName: farmName ?? meta.name,
+              eggsPerTray: eggsPerTray ?? meta.eggsPerTray,
+              currency: currency ?? meta.currency,
+              deviceId,
+              onboardingCompleted: true,
               createdAt: now,
               updatedAt: now,
             }).onConflictDoUpdate({
-              target: schema.sizes.id,
+              target: schema.farmSettings.id,
               set: {
+                ...(farmName ? { farmName } : {}),
+                ...(eggsPerTray !== undefined ? { eggsPerTray: Number(eggsPerTray) } : {}),
+                ...(currency ? { currency } : {}),
+                updatedAt: now,
+              },
+            })
+            if (farmName) meta.name = farmName
+            if (eggsPerTray !== undefined) {
+              meta.eggsPerTray = Number(eggsPerTray)
+              activeEggsPerTray = Number(eggsPerTray)
+            }
+            if (currency) meta.currency = currency
+          }
+
+          // 1. Bulk insert sizes
+          if (Array.isArray(snap.sizes) && snap.sizes.length > 0) {
+            const [prodCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.production)
+            const [saleCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.saleLines)
+            const [orderCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.orderLines)
+            if (Number(prodCount?.count ?? 0) === 0 && Number(saleCount?.count ?? 0) === 0 && Number(orderCount?.count ?? 0) === 0) {
+              await tx.delete(schema.sizeSubmissions)
+              await tx.delete(schema.sizes)
+            }
+
+            const existingSizes = await tx.select().from(schema.sizes)
+            const usedSlots = new Set<number>(existingSizes.map(es => es.colorSlot))
+
+            for (const s of snap.sizes) {
+              const existingById = existingSizes.find(es => es.id === s.id)
+              const defaultPrice = s.defaultPrice !== undefined && s.defaultPrice !== null ? Number(s.defaultPrice) : null
+              let targetSlot = Number(s.colorSlot ?? 0)
+
+              const slotOwner = existingSizes.find(es => es.colorSlot === targetSlot && es.id !== s.id)
+              if (slotOwner) {
+                if (existingById) {
+                  targetSlot = existingById.colorSlot
+                }
+                else {
+                  let candidate = 0
+                  while (usedSlots.has(candidate)) candidate++
+                  targetSlot = candidate
+                }
+              }
+              usedSlots.add(targetSlot)
+
+              await tx.insert(schema.sizes).values({
+                id: s.id,
                 name: s.name,
                 sortOrder: s.sortOrder,
                 colorSlot: targetSlot,
                 archivedAt: s.archivedAt ?? null,
                 defaultPrice,
+                createdAt: now,
                 updatedAt: now,
-              },
-            })
-          }
-        }
-
-        // 2. Bulk insert clients
-        if (Array.isArray(snap.clients) && snap.clients.length > 0) {
-          for (const c of snap.clients) {
-            await drizzleDb.insert(schema.clients).values({
-              id: c.id,
-              name: c.name,
-              phone: c.phone ?? null,
-              defaultPrice: c.defaultPrice ?? null,
-              archivedAt: c.archivedAt ?? null,
-              version: c.version ?? 1,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: schema.clients.id,
-              set: { name: c.name, phone: c.phone ?? null, defaultPrice: c.defaultPrice ?? null, archivedAt: c.archivedAt ?? null, version: c.version ?? 1, updatedAt: now },
-            })
-          }
-        }
-
-        // 3. Bulk insert production & productionSubmissions (replace existing baseline cleanly)
-        if (Array.isArray(snap.production)) {
-          await drizzleDb.delete(schema.productionSubmissions)
-          await drizzleDb.delete(schema.production)
-
-          // Deduplicate/aggregate by (producedOn, sizeId, quality) to prevent duplicate rows
-          const prodMap = new Map<string, { id: string, producedOn: string, sizeId: string | null, quality: 'good' | 'reject', eggs: number }>()
-          for (const p of snap.production) {
-            const sizeId = p.quality === 'reject' ? null : (p.sizeId ?? null)
-            const key = `${p.producedOn}|${sizeId ?? 'REJECT'}|${p.quality}`
-            const existing = prodMap.get(key)
-            if (existing) {
-              existing.eggs = p.eggs
-            }
-            else {
-              prodMap.set(key, {
-                id: p.id,
-                producedOn: p.producedOn,
-                sizeId,
-                quality: p.quality,
-                eggs: p.eggs,
+              }).onConflictDoUpdate({
+                target: schema.sizes.id,
+                set: {
+                  name: s.name,
+                  sortOrder: s.sortOrder,
+                  colorSlot: targetSlot,
+                  archivedAt: s.archivedAt ?? null,
+                  defaultPrice,
+                  updatedAt: now,
+                },
               })
             }
           }
 
-          for (const p of prodMap.values()) {
-            await drizzleDb.insert(schema.production).values({
-              id: p.id,
-              producedOn: p.producedOn,
-              sizeId: p.sizeId,
-              quality: p.quality,
-              eggs: p.eggs,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: schema.production.id,
-              set: { producedOn: p.producedOn, sizeId: p.sizeId, quality: p.quality, eggs: p.eggs, updatedAt: now },
-            })
+          // 2. Bulk insert clients
+          if (Array.isArray(snap.clients) && snap.clients.length > 0) {
+            for (const c of snap.clients) {
+              await tx.insert(schema.clients).values({
+                id: c.id,
+                name: c.name,
+                phone: c.phone ?? null,
+                defaultPrice: c.defaultPrice ?? null,
+                archivedAt: c.archivedAt ?? null,
+                version: c.version ?? 1,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: schema.clients.id,
+                set: { name: c.name, phone: c.phone ?? null, defaultPrice: c.defaultPrice ?? null, archivedAt: c.archivedAt ?? null, version: c.version ?? 1, updatedAt: now },
+              })
+            }
           }
-        }
 
-        if (Array.isArray(snap.productionSubmissions) && snap.productionSubmissions.length > 0) {
-          for (const ps of snap.productionSubmissions) {
-            await drizzleDb.insert(schema.productionSubmissions).values({
-              id: ps.id,
-              producedOn: ps.producedOn,
-              hadBefore: Boolean(ps.hadBefore),
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoNothing()
+          // 3. Bulk insert production & productionSubmissions (replace existing baseline cleanly)
+          if (Array.isArray(snap.production)) {
+            await tx.delete(schema.productionSubmissions)
+            await tx.delete(schema.production)
+
+            // Deduplicate/aggregate by (producedOn, sizeId, quality) to prevent duplicate rows
+            const prodMap = new Map<string, { id: string, producedOn: string, sizeId: string | null, quality: 'good' | 'reject', eggs: number }>()
+            for (const p of snap.production) {
+              const sizeId = p.quality === 'reject' ? null : (p.sizeId ?? null)
+              const key = `${p.producedOn}|${sizeId ?? 'REJECT'}|${p.quality}`
+              const existing = prodMap.get(key)
+              if (existing) {
+                existing.eggs += Number(p.eggs)
+              }
+              else {
+                prodMap.set(key, {
+                  id: p.id,
+                  producedOn: p.producedOn,
+                  sizeId,
+                  quality: p.quality,
+                  eggs: Number(p.eggs),
+                })
+              }
+            }
+
+            for (const p of prodMap.values()) {
+              await tx.insert(schema.production).values({
+                id: p.id,
+                producedOn: p.producedOn,
+                sizeId: p.sizeId,
+                quality: p.quality,
+                eggs: p.eggs,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: schema.production.id,
+                set: { producedOn: p.producedOn, sizeId: p.sizeId, quality: p.quality, eggs: p.eggs, updatedAt: now },
+              })
+            }
           }
-        }
 
-        // 4. Bulk insert orders and lines
-        if (Array.isArray(snap.orders) && snap.orders.length > 0) {
-          for (const o of snap.orders) {
-            await drizzleDb.insert(schema.orders).values({
-              id: o.id,
-              orderNumber: String(o.orderNumber),
-              clientId: o.clientId,
-              orderDate: o.orderDate,
-              wantedBy: o.wantedBy ?? null,
-              status: o.status,
-              cancelledAt: o.cancelledAt ?? null,
-              closedShortAt: o.closedShortAt ?? null,
-              convertedFromSaleNumber: o.convertedFromSaleNumber ? String(o.convertedFromSaleNumber) : null,
-              version: o.version ?? 1,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: schema.orders.id,
-              set: { status: o.status, cancelledAt: o.cancelledAt ?? null, closedShortAt: o.closedShortAt ?? null, version: o.version ?? 1, updatedAt: now },
-            })
+          if (Array.isArray(snap.productionSubmissions) && snap.productionSubmissions.length > 0) {
+            for (const ps of snap.productionSubmissions) {
+              await tx.insert(schema.productionSubmissions).values({
+                id: ps.id,
+                producedOn: ps.producedOn,
+                hadBefore: Boolean(ps.hadBefore),
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoNothing()
+            }
           }
-        }
-        if (Array.isArray(snap.orderLines) && snap.orderLines.length > 0) {
-          for (const ol of snap.orderLines) {
-            await drizzleDb.insert(schema.orderLines).values({
-              orderId: ol.orderId,
-              sizeId: ol.sizeId,
-              eggs: ol.eggs,
-              pricePerTray: ol.pricePerTray,
-              lineTotal: ol.lineTotal,
-              droppedEggs: ol.droppedEggs ?? 0,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: [schema.orderLines.orderId, schema.orderLines.sizeId],
-              set: { eggs: ol.eggs, pricePerTray: ol.pricePerTray, lineTotal: ol.lineTotal, droppedEggs: ol.droppedEggs ?? 0, updatedAt: now },
-            })
+
+          // 4. Bulk insert orders and lines
+          if (Array.isArray(snap.orders) && snap.orders.length > 0) {
+            for (const o of snap.orders) {
+              const orderNumber = String(o.orderNumber)
+              const convertedFromSaleNumber = o.convertedFromSaleNumber ? String(o.convertedFromSaleNumber) : null
+              await tx.insert(schema.orders).values({
+                id: o.id,
+                orderNumber,
+                clientId: o.clientId,
+                orderDate: o.orderDate,
+                wantedBy: o.wantedBy ?? null,
+                status: o.status,
+                cancelledAt: o.cancelledAt ?? null,
+                closedShortAt: o.closedShortAt ?? null,
+                convertedFromSaleNumber,
+                version: o.version ?? 1,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: schema.orders.id,
+                set: {
+                  orderNumber,
+                  clientId: o.clientId,
+                  orderDate: o.orderDate,
+                  wantedBy: o.wantedBy ?? null,
+                  status: o.status,
+                  cancelledAt: o.cancelledAt ?? null,
+                  closedShortAt: o.closedShortAt ?? null,
+                  convertedFromSaleNumber,
+                  version: o.version ?? 1,
+                  updatedAt: now,
+                },
+              })
+            }
           }
-        }
-
-        // 5. Bulk insert sales and lines
-        if (Array.isArray(snap.sales) && snap.sales.length > 0) {
-          for (const s of snap.sales) {
-            await drizzleDb.insert(schema.sales).values({
-              id: s.id,
-              saleNumber: String(s.saleNumber),
-              clientId: s.clientId ?? null,
-              type: s.type,
-              saleDate: s.saleDate,
-              orderId: s.orderId ?? null,
-              orderNumber: s.orderNumber ? String(s.orderNumber) : null,
-              version: s.version ?? 1,
-              voidedAt: s.voidedAt ?? null,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: schema.sales.id,
-              set: { voidedAt: s.voidedAt ?? null, version: s.version ?? 1, updatedAt: now },
-            })
+          if (Array.isArray(snap.orderLines) && snap.orderLines.length > 0) {
+            for (const ol of snap.orderLines) {
+              const pricePerTray = Math.round(Number(ol.pricePerTray) * 100) / 100
+              const eggs = Number(ol.eggs)
+              const lineTotal = computeLineTotal(pricePerTray, eggs, activeEggsPerTray)
+              await tx.insert(schema.orderLines).values({
+                orderId: ol.orderId,
+                sizeId: ol.sizeId,
+                eggs,
+                pricePerTray,
+                lineTotal,
+                droppedEggs: ol.droppedEggs ?? 0,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: [schema.orderLines.orderId, schema.orderLines.sizeId],
+                set: { eggs, pricePerTray, lineTotal, droppedEggs: ol.droppedEggs ?? 0, updatedAt: now },
+              })
+            }
           }
-        }
-        if (Array.isArray(snap.saleLines) && snap.saleLines.length > 0) {
-          for (const sl of snap.saleLines) {
-            await drizzleDb.insert(schema.saleLines).values({
-              saleId: sl.saleId,
-              sizeId: sl.sizeId,
-              eggs: sl.eggs,
-              pricePerTray: sl.pricePerTray,
-              lineTotal: sl.lineTotal,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: [schema.saleLines.saleId, schema.saleLines.sizeId],
-              set: { eggs: sl.eggs, pricePerTray: sl.pricePerTray, lineTotal: sl.lineTotal, updatedAt: now },
-            })
+
+          // 5. Bulk insert sales and lines
+          if (Array.isArray(snap.sales) && snap.sales.length > 0) {
+            for (const s of snap.sales) {
+              const saleNumber = String(s.saleNumber)
+              const orderNumber = s.orderNumber ? String(s.orderNumber) : null
+              await tx.insert(schema.sales).values({
+                id: s.id,
+                saleNumber,
+                clientId: s.clientId ?? null,
+                type: s.type,
+                saleDate: s.saleDate,
+                orderId: s.orderId ?? null,
+                orderNumber,
+                version: s.version ?? 1,
+                voidedAt: s.voidedAt ?? null,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: schema.sales.id,
+                set: {
+                  saleNumber,
+                  clientId: s.clientId ?? null,
+                  type: s.type,
+                  saleDate: s.saleDate,
+                  orderId: s.orderId ?? null,
+                  orderNumber,
+                  voidedAt: s.voidedAt ?? null,
+                  version: s.version ?? 1,
+                  updatedAt: now,
+                },
+              })
+            }
           }
-        }
-
-        // 6. Bulk insert / update localCounters
-        if (Array.isArray(snap.localCounters) && snap.localCounters.length > 0) {
-          for (const lc of snap.localCounters) {
-            await drizzleDb.insert(schema.localCounters).values({
-              id: lc.id,
-              nextNumber: lc.nextNumber,
-              updatedAt: now,
-            }).onConflictDoUpdate({
-              target: schema.localCounters.id,
-              set: { nextNumber: lc.nextNumber, updatedAt: now },
-            })
+          if (Array.isArray(snap.saleLines) && snap.saleLines.length > 0) {
+            for (const sl of snap.saleLines) {
+              const pricePerTray = Math.round(Number(sl.pricePerTray) * 100) / 100
+              const eggs = Number(sl.eggs)
+              const lineTotal = computeLineTotal(pricePerTray, eggs, activeEggsPerTray)
+              await tx.insert(schema.saleLines).values({
+                saleId: sl.saleId,
+                sizeId: sl.sizeId,
+                eggs,
+                pricePerTray,
+                lineTotal,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: [schema.saleLines.saleId, schema.saleLines.sizeId],
+                set: { eggs, pricePerTray, lineTotal, updatedAt: now },
+              })
+            }
           }
-        }
 
-        // 7. Record snapshot baseline in change_log (clear any stale pre-snapshot mutations first)
-        await drizzleDb.delete(schema.changeLog)
-        await drizzleDb.insert(schema.changeLog).values({
-          entityType: 'snapshot',
-          entityId: tenantMeta.tenantId,
-          action: 'insert',
-          deviceId,
-          occurredAt: now,
-          data: JSON.stringify({ summary: 'Initial farm snapshot migration' }),
-        })
+          // 6. Bulk insert / update localCounters
+          if (Array.isArray(snap.localCounters) && snap.localCounters.length > 0) {
+            for (const lc of snap.localCounters) {
+              await tx.insert(schema.localCounters).values({
+                id: lc.id,
+                nextNumber: lc.nextNumber,
+                updatedAt: now,
+              }).onConflictDoUpdate({
+                target: schema.localCounters.id,
+                set: { nextNumber: lc.nextNumber, updatedAt: now },
+              })
+            }
+          }
 
-        const [lastLog] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
-        const baseVersion = lastLog?.version ?? 1
+          // 7. Record snapshot baseline in change_log (clear any stale pre-snapshot mutations first)
+          await tx.delete(schema.changeLog)
+          await tx.insert(schema.changeLog).values({
+            entityType: 'snapshot',
+            entityId: meta.tenantId,
+            action: 'insert',
+            deviceId,
+            occurredAt: now,
+            data: JSON.stringify({ summary: 'Initial farm snapshot migration' }),
+          })
 
-        // 7. Update sync_state baseline
-        await drizzleDb.insert(schema.syncState).values({
-          id: 'default',
-          tenantId: tenantMeta.tenantId,
-          lastPulledVersion: baseVersion,
-          status: 'synced',
-          updatedAt: now,
-        }).onConflictDoUpdate({
-          target: schema.syncState.id,
-          set: {
-            tenantId: tenantMeta.tenantId,
-            lastPulledVersion: baseVersion,
+          const [lastLog] = await tx.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
+          const ver = lastLog?.version ?? 1
+
+          // 8. Update sync_state baseline
+          await tx.insert(schema.syncState).values({
+            id: 'default',
+            tenantId: meta.tenantId,
+            lastPulledVersion: ver,
             status: 'synced',
             updatedAt: now,
-          },
+          }).onConflictDoUpdate({
+            target: schema.syncState.id,
+            set: {
+              tenantId: meta.tenantId,
+              lastPulledVersion: ver,
+              status: 'synced',
+              updatedAt: now,
+            },
+          })
+
+          return ver
         })
 
         return {
@@ -2076,15 +2234,20 @@ export function createDrizzleBackedClient(
         let curVersion = latestLog?.version ?? 0
 
         for (const m of mutations) {
+          const mutDeviceId = typeof m.deviceId === 'string' && m.deviceId.trim() ? m.deviceId.trim() : deviceId
           try {
             // LWW check for Intent Edits
-            if (await checkLwwConflict(drizzleDb, m.type, m.payload, m.occurredAt)) {
+            const lww = await checkLwwConflict(drizzleDb, m.type, m.payload, m.occurredAt)
+            if (lww.conflict) {
               results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
               continue
             }
 
             // Execute domain RPC with normalized parameters
             const rpcArgs = normalizeMutationForRpc(m.type, m.payload)
+            if (lww.existingVersion !== undefined) {
+              rpcArgs.p_version = lww.existingVersion
+            }
             const rpcResult = await dispatchRpc(m.type, rpcArgs) as any
 
             const entry = await buildChangeLogEntry(drizzleDb, m, rpcArgs, rpcResult)
@@ -2094,7 +2257,7 @@ export function createDrizzleBackedClient(
               entityType: entry.entityType,
               entityId: entry.entityId,
               action: entry.action,
-              deviceId,
+              deviceId: mutDeviceId,
               occurredAt: m.occurredAt,
               data: JSON.stringify(entry.logPayload),
             })
@@ -2107,7 +2270,7 @@ export function createDrizzleBackedClient(
           }
           catch (err: any) {
             const sanitized = sanitizeSyncRejection(m, err)
-            await recordSyncRejection(drizzleDb, m, deviceId, sanitized)
+            await recordSyncRejection(drizzleDb, m, mutDeviceId, sanitized)
 
             results.push({
               id: m.id,
@@ -2185,12 +2348,13 @@ export function createDrizzleBackedClient(
           const executeQuery = async () => {
             try {
               if (table === 'tenants') {
+                const meta = getMeta()
                 const sizeRows = await drizzleDb.select().from(schema.sizes)
                 const data = {
-                  id: tenantMeta.tenantId,
-                  name: tenantMeta.name,
-                  eggs_per_tray: tenantMeta.eggsPerTray,
-                  currency: tenantMeta.currency,
+                  id: meta.tenantId,
+                  name: meta.name,
+                  eggs_per_tray: meta.eggsPerTray,
+                  currency: meta.currency,
                   sizes: sizeRows.map(s => ({
                     id: s.id,
                     name: s.name,

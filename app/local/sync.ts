@@ -29,6 +29,28 @@ export interface SyncEngineOptions {
   deviceId?: string
 }
 
+/**
+ * Groups consecutive outbox mutations sharing the same `deviceId` into contiguous batches
+ * so historical multi-device mutations keep their original `deviceId` while preserving FIFO order.
+ */
+export function groupMutationsByDeviceId<T extends { deviceId?: string }>(
+  mutations: T[],
+  fallbackDeviceId = 'D1',
+): Array<{ deviceId: string, mutations: T[] }> {
+  const batches: Array<{ deviceId: string, mutations: T[] }> = []
+  for (const m of mutations) {
+    const devId = m.deviceId || fallbackDeviceId
+    const last = batches[batches.length - 1]
+    if (last && last.deviceId === devId) {
+      last.mutations.push(m)
+    }
+    else {
+      batches.push({ deviceId: devId, mutations: [m] })
+    }
+  }
+  return batches
+}
+
 export class SyncEngine {
   private localWorker: LocalWorkerClient
   private getAuthToken: () => Promise<string | null>
@@ -38,6 +60,8 @@ export class SyncEngine {
 
   private timer: ReturnType<typeof setTimeout> | null = null
   private isSyncing = false
+  private activeSyncPromise: Promise<void> | null = null
+  private activeReconcilePromise: Promise<boolean> | null = null
   private consecutiveFailures = 0
   private isRunning = false
   private deviceId = 'D1'
@@ -54,6 +78,9 @@ export class SyncEngine {
 
   private listeners = new Set<(state: SyncEngineState) => void>()
 
+  private boundHandleOnline = () => this.handleOnline()
+  private boundHandleOffline = () => this.handleOffline()
+
   constructor(options: SyncEngineOptions = {}) {
     this.localWorker = options.localWorker || localWorker
     this.getAuthToken = options.getAuthToken || (async () => null)
@@ -63,8 +90,8 @@ export class SyncEngine {
     if (options.deviceId) this.deviceId = options.deviceId
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => this.handleOnline())
-      window.addEventListener('offline', () => this.handleOffline())
+      window.addEventListener('online', this.boundHandleOnline)
+      window.addEventListener('offline', this.boundHandleOffline)
     }
   }
 
@@ -131,6 +158,15 @@ export class SyncEngine {
     }
   }
 
+  public destroy(): void {
+    this.stop()
+    this.listeners.clear()
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.boundHandleOnline)
+      window.removeEventListener('offline', this.boundHandleOffline)
+    }
+  }
+
   private isAdminRoute(): boolean {
     if (typeof window === 'undefined') return false
     const path = window.location.pathname
@@ -183,7 +219,7 @@ export class SyncEngine {
     }
   }
 
-  public async reconcileFromCloud(): Promise<boolean> {
+  private async performReconcileFromCloud(): Promise<boolean> {
     if (this.isFreeFn()) return false
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
     const token = await this.getAuthToken()
@@ -208,6 +244,32 @@ export class SyncEngine {
       lastRemoteUpdateAt: now,
     })
     return true
+  }
+
+  public async reconcileFromCloud(): Promise<boolean> {
+    if (this.activeReconcilePromise) {
+      return this.activeReconcilePromise
+    }
+
+    this.activeReconcilePromise = (async () => {
+      if (this.activeSyncPromise) {
+        await this.activeSyncPromise.catch(() => {})
+      }
+      if (this.isSyncing) {
+        return false
+      }
+      this.isSyncing = true
+      try {
+        return await this.performReconcileFromCloud()
+      }
+      finally {
+        this.isSyncing = false
+      }
+    })().finally(() => {
+      this.activeReconcilePromise = null
+    })
+
+    return this.activeReconcilePromise
   }
 
   public async triggerSync(): Promise<void> {
@@ -245,139 +307,146 @@ export class SyncEngine {
     this.isSyncing = true
     this.setState({ status: 'syncing', lastError: null })
 
-    try {
-      const token = await this.getAuthToken()
-      if (!token) {
-        await this.refreshPendingCount()
-        this.setState({ status: 'local_only' })
-        this.isSyncing = false
-        this.scheduleNext(this.syncIntervalMs)
-        return
-      }
-
-      // --- Push Phase ---
-      let hasMorePush = true
-      while (hasMorePush) {
-        const { mutations } = await this.localWorker.getPendingMutations(50)
-        if (!mutations || mutations.length === 0) {
-          hasMorePush = false
-          break
+    const cyclePromise = (async () => {
+      try {
+        const token = await this.getAuthToken()
+        if (!token) {
+          await this.refreshPendingCount()
+          this.setState({ status: 'local_only' })
+          this.scheduleNext(this.syncIntervalMs)
+          return
         }
 
-        const effectiveDeviceId = mutations[0]?.deviceId || this.deviceId || 'D1'
+        // --- Push Phase ---
+        let hasMorePush = true
+        while (hasMorePush) {
+          const { mutations } = await this.localWorker.getPendingMutations(50)
+          if (!mutations || mutations.length === 0) {
+            hasMorePush = false
+            break
+          }
 
-        const pushRes = await this.fetchFn('/api/sync/push', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: {
-            deviceId: effectiveDeviceId,
-            mutations,
-          },
-        })
+          const batches = groupMutationsByDeviceId(mutations, this.deviceId || 'D1')
+          for (const batch of batches) {
+            const pushRes = await this.fetchFn('/api/sync/push', {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: {
+                deviceId: batch.deviceId,
+                mutations: batch.mutations,
+              },
+            })
 
-        if (pushRes && Array.isArray(pushRes.results)) {
-          await this.localWorker.markMutationsProcessed(pushRes.results)
-        }
-        else {
-          throw new Error('Failed to push mutations to cloud')
-        }
+            if (pushRes && Array.isArray(pushRes.results)) {
+              await this.localWorker.markMutationsProcessed(pushRes.results)
+            }
+            else {
+              throw new Error('Failed to push mutations to cloud')
+            }
+          }
 
-        if (mutations.length < 50) {
-          hasMorePush = false
-        }
-      }
-
-      // --- Pull Phase ---
-      let hasMorePull = true
-      let appliedRemoteChanges = false
-      while (hasMorePull) {
-        const { lastPulledVersion } = await this.localWorker.getLastPulledVersion()
-
-        const pullRes = await this.fetchFn('/api/sync/pull', {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          query: {
-            sinceVersion: lastPulledVersion,
-            limit: 500,
-            excludeDeviceId: this.deviceId,
-          },
-        })
-
-        if (!pullRes || !Array.isArray(pullRes.changes)) {
-          throw new Error('Invalid pull response from cloud')
+          if (mutations.length < 50) {
+            hasMorePush = false
+          }
         }
 
-        const remoteLatest = Number(pullRes.latestVersion ?? 0)
-        if (pullRes.changes.length > 0) {
-          await this.localWorker.applyRemoteChanges(pullRes.changes, remoteLatest)
+        // --- Pull Phase ---
+        let hasMorePull = true
+        let appliedRemoteChanges = false
+        while (hasMorePull) {
+          const { lastPulledVersion } = await this.localWorker.getLastPulledVersion()
+
+          const pullRes = await this.fetchFn('/api/sync/pull', {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+            query: {
+              sinceVersion: lastPulledVersion,
+              limit: 500,
+              excludeDeviceId: this.deviceId,
+            },
+          })
+
+          if (!pullRes || !Array.isArray(pullRes.changes)) {
+            throw new Error('Invalid pull response from cloud')
+          }
+
+          const remoteLatest = Number(pullRes.latestVersion ?? 0)
+          if (pullRes.changes.length > 0) {
+            await this.localWorker.applyRemoteChanges(pullRes.changes, remoteLatest)
+            appliedRemoteChanges = true
+          }
+          else if (remoteLatest > lastPulledVersion) {
+            await this.localWorker.updateSyncState({
+              lastPulledVersion: remoteLatest,
+              lastPulledAt: new Date().toISOString(),
+            })
+          }
+
+          hasMorePull = Boolean(pullRes.hasMore)
+        }
+
+        // --- Reconcile Check (after discarded local mutation) ---
+        const preStatus = await this.localWorker.getSyncStatus()
+        if (preStatus.needsReconcile) {
+          await this.performReconcileFromCloud()
           appliedRemoteChanges = true
         }
-        else if (remoteLatest > lastPulledVersion) {
-          await this.localWorker.updateSyncState({
-            lastPulledVersion: remoteLatest,
-            lastPulledAt: new Date().toISOString(),
-          })
-        }
 
-        hasMorePull = Boolean(pullRes.hasMore)
+        const now = new Date().toISOString()
+        const pendingCount = await this.refreshPendingCount()
+        this.consecutiveFailures = 0
+
+        const nextStatus: SyncStatus = pendingCount > 0 ? 'syncing' : 'synced'
+        this.setState({
+          status: nextStatus,
+          lastSyncedAt: now,
+          ...(appliedRemoteChanges ? { lastRemoteUpdateAt: now } : {}),
+          lastError: null,
+          pendingCount,
+        })
+
+        await this.localWorker.updateSyncState({
+          status: nextStatus,
+          lastError: null,
+        })
+
+        this.scheduleNext(this.syncIntervalMs)
       }
+      catch (err: any) {
+        console.warn('[sync-engine] Sync error:', err)
+        this.consecutiveFailures++
 
-      // --- Reconcile Check (after discarded local mutation) ---
-      const preStatus = await this.localWorker.getSyncStatus()
-      if (preStatus.needsReconcile) {
-        await this.reconcileFromCloud()
-        appliedRemoteChanges = true
+        await this.localWorker.resetInFlightMutations()
+        const pendingCount = await this.refreshPendingCount()
+
+        const errorMessage = err?.message || 'Sync failed'
+        this.setState({
+          status: 'error',
+          lastError: errorMessage,
+          pendingCount,
+        })
+
+        await this.localWorker.updateSyncState({
+          status: 'error',
+          lastError: errorMessage,
+        })
+
+        const backoffMs = Math.min(1000 * Math.pow(2, this.consecutiveFailures), 60000)
+        this.scheduleNext(backoffMs)
       }
+      finally {
+        this.isSyncing = false
+        this.activeSyncPromise = null
+      }
+    })()
 
-      const now = new Date().toISOString()
-      const pendingCount = await this.refreshPendingCount()
-      this.consecutiveFailures = 0
-
-      this.setState({
-        status: pendingCount > 0 ? 'syncing' : 'synced',
-        lastSyncedAt: now,
-        ...(appliedRemoteChanges ? { lastRemoteUpdateAt: now } : {}),
-        lastError: null,
-        pendingCount,
-      })
-
-      await this.localWorker.updateSyncState({
-        status: 'synced',
-        lastError: null,
-      })
-
-      this.scheduleNext(this.syncIntervalMs)
-    }
-    catch (err: any) {
-      console.warn('[sync-engine] Sync error:', err)
-      this.consecutiveFailures++
-
-      await this.localWorker.resetInFlightMutations()
-      const pendingCount = await this.refreshPendingCount()
-
-      const errorMessage = err?.message || 'Sync failed'
-      this.setState({
-        status: 'error',
-        lastError: errorMessage,
-        pendingCount,
-      })
-
-      await this.localWorker.updateSyncState({
-        status: 'error',
-        lastError: errorMessage,
-      })
-
-      const backoffMs = Math.min(1000 * Math.pow(2, this.consecutiveFailures), 60000)
-      this.scheduleNext(backoffMs)
-    }
-    finally {
-      this.isSyncing = false
-    }
+    this.activeSyncPromise = cyclePromise
+    await cyclePromise
   }
 }
 
