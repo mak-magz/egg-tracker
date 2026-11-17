@@ -9,6 +9,8 @@ import {
   initTenantDbSchema,
   resolveLibsqlUrl,
 } from '../db/turso'
+import { isProductionEnv } from '../utils/env'
+import { apiError } from '../utils/errors'
 
 export interface ProvisionTenantParams {
   farmName: string
@@ -38,7 +40,34 @@ export function isDatabaseAuthToken(token: string): boolean {
   }
 }
 
-async function createTenantTursoDatabase(tenantId: string): Promise<{ dbUrl: string, dbAuthToken: string }> {
+async function deleteTursoDatabaseBestEffort(tursoOrg: string, tursoApiToken: string, dbName: string): Promise<void> {
+  try {
+    const res = await fetch(
+      `https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${tursoApiToken}` },
+      },
+    )
+    if (!res.ok && res.status !== 404) {
+      console.warn(`[provision] Compensating Turso database delete returned status=${res.status}`)
+    }
+  }
+  catch {
+    console.warn('[provision] Compensating Turso database delete failed due to network error')
+  }
+}
+
+interface CreatedTursoDb {
+  dbUrl: string
+  dbAuthToken: string
+  dbName?: string
+  tursoOrg?: string
+  tursoApiToken?: string
+}
+
+async function createTenantTursoDatabase(tenantId: string): Promise<CreatedTursoDb> {
+  const prod = isProductionEnv()
   const fallbackLocal = () => ({
     dbUrl: resolveLibsqlUrl(`file:local-tenant-${tenantId}.db`),
     dbAuthToken: '',
@@ -49,15 +78,20 @@ async function createTenantTursoDatabase(tenantId: string): Promise<{ dbUrl: str
   let tursoGroup = process.env.TURSO_GROUP?.trim() || 'default'
 
   if (!tursoApiToken || !tursoOrg) {
+    if (prod) {
+      console.error('[provision] Missing TURSO_API_TOKEN or TURSO_ORG in production')
+      throw apiError(503, 'internal', 'Cloud database provisioning is currently unavailable.')
+    }
     return fallbackLocal()
   }
 
   if (isDatabaseAuthToken(tursoApiToken)) {
     console.warn(
-      `[provision] TURSO_API_TOKEN is a database token, not a Turso Platform API token. `
-      + `Platform API tokens are minted via 'turso auth api-tokens mint <name>' or in the Turso Dashboard under Settings > API Tokens. `
-      + `Falling back to local SQLite database.`,
+      '[provision] TURSO_API_TOKEN is a database token, not a Turso Platform API token.',
     )
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning is misconfigured.')
+    }
     return fallbackLocal()
   }
 
@@ -72,7 +106,17 @@ async function createTenantTursoDatabase(tenantId: string): Promise<{ dbUrl: str
       body: JSON.stringify({ name: dbName, group }),
     })
 
-  let createRes = await requestCreateDb(tursoGroup)
+  let createRes: Response
+  try {
+    createRes = await requestCreateDb(tursoGroup)
+  }
+  catch {
+    console.error('[provision] Turso database create request failed (network error)')
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
+    return fallbackLocal()
+  }
 
   // If the configured group (e.g. 'default') does not exist in the Turso org, discover the first available group
   if (!createRes.ok && createRes.status !== 409) {
@@ -95,52 +139,100 @@ async function createTenantTursoDatabase(tenantId: string): Promise<{ dbUrl: str
   }
 
   let hostname: string | undefined
+  let createdFreshDb = false
   if (createRes.status === 409) {
     // Database already exists from an earlier attempt; fetch its hostname
-    const getRes = await fetch(`https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}`, {
-      headers: { Authorization: `Bearer ${tursoApiToken}` },
-    })
-    if (getRes.ok) {
-      const getJson = (await getRes.json()) as { database?: { Hostname?: string } }
-      hostname = getJson.database?.Hostname
+    try {
+      const getRes = await fetch(`https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}`, {
+        headers: { Authorization: `Bearer ${tursoApiToken}` },
+      })
+      if (getRes.ok) {
+        const getJson = (await getRes.json()) as { database?: { Hostname?: string } }
+        hostname = getJson.database?.Hostname
+      }
+      else {
+        console.warn(`[provision] Turso database lookup returned status=${getRes.status}`)
+      }
+    }
+    catch {
+      console.warn('[provision] Turso database lookup failed due to network error')
     }
   }
   else if (createRes.ok) {
     const createJson = (await createRes.json()) as { database?: { Hostname?: string } }
     hostname = createJson.database?.Hostname
+    createdFreshDb = true
   }
   else {
-    const body = await createRes.text()
-    console.warn(`[provision] Failed to create Turso database ${dbName} (${createRes.status} ${body}). Falling back to local tenant DB.`)
+    console.warn(`[provision] Failed to create Turso database (status=${createRes.status}).`)
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
     return fallbackLocal()
   }
 
   if (!hostname) {
-    console.warn(`[provision] Turso API did not return a database Hostname for ${dbName}. Falling back to local tenant DB.`)
+    console.warn('[provision] Turso API did not return a database Hostname.')
+    if (createdFreshDb) {
+      await deleteTursoDatabaseBestEffort(tursoOrg, tursoApiToken, dbName)
+    }
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
     return fallbackLocal()
   }
 
-  const tokenRes = await fetch(
-    `https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}/auth/tokens`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tursoApiToken}` },
-    },
-  )
+  let tokenRes: Response
+  try {
+    tokenRes = await fetch(
+      `https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}/auth/tokens`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tursoApiToken}` },
+      },
+    )
+  }
+  catch {
+    console.warn('[provision] Failed to mint Turso database token (network error).')
+    if (createdFreshDb) {
+      await deleteTursoDatabaseBestEffort(tursoOrg, tursoApiToken, dbName)
+    }
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
+    return fallbackLocal()
+  }
 
   if (!tokenRes.ok) {
-    const body = await tokenRes.text()
-    console.warn(`[provision] Failed to mint Turso database token for ${dbName} (${tokenRes.status} ${body}). Falling back to local tenant DB.`)
+    console.warn(`[provision] Failed to mint Turso database token (status=${tokenRes.status}).`)
+    if (createdFreshDb) {
+      await deleteTursoDatabaseBestEffort(tursoOrg, tursoApiToken, dbName)
+    }
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
     return fallbackLocal()
   }
 
   const tokenJson = (await tokenRes.json()) as { jwt?: string }
   if (!tokenJson.jwt) {
-    console.warn(`[provision] Turso API did not return a database JWT for ${dbName}. Falling back to local tenant DB.`)
+    console.warn('[provision] Turso API did not return a database JWT.')
+    if (createdFreshDb) {
+      await deleteTursoDatabaseBestEffort(tursoOrg, tursoApiToken, dbName)
+    }
+    if (prod) {
+      throw apiError(503, 'internal', 'Cloud database provisioning failed. Please try again.')
+    }
     return fallbackLocal()
   }
 
-  return { dbUrl: `libsql://${hostname}`, dbAuthToken: tokenJson.jwt }
+  return {
+    dbUrl: `libsql://${hostname}`,
+    dbAuthToken: tokenJson.jwt,
+    dbName,
+    tursoOrg,
+    tursoApiToken,
+  }
 }
 
 export async function provisionTenantFarm(params: ProvisionTenantParams): Promise<ProvisionTenantResult> {
@@ -177,45 +269,65 @@ export async function provisionTenantFarm(params: ProvisionTenantParams): Promis
 
   // 2. Create isolated Turso / local database for tenant
   const tenantId = randomUUID()
-  const { dbUrl, dbAuthToken } = await createTenantTursoDatabase(tenantId)
+  const createdDb = await createTenantTursoDatabase(tenantId)
+  const { dbUrl, dbAuthToken } = createdDb
   const now = new Date().toISOString()
   const farmName = params.farmName.trim()
   const currency = params.currency || 'PHP'
   const eggsPerTray = params.eggsPerTray ?? 30
   const tier = params.tier || 'premium'
 
-  // 3. Initialize tenant DB schema and bootstrap tables BEFORE registering in Control DB
-  // so a failed tenant DB initialization never leaves a broken tenant/membership record behind.
-  const rawTenantClient = createClient({ url: dbUrl, authToken: dbAuthToken || undefined })
-  await initTenantDbSchema(rawTenantClient)
+  // 3. Initialize tenant DB schema & bootstrap farm_settings, then register Control DB atomically
+  try {
+    const rawTenantClient = createClient({ url: dbUrl, authToken: dbAuthToken || undefined })
+    try {
+      await initTenantDbSchema(rawTenantClient)
 
-  // 4. Bootstrap farm settings in tenant database
-  await rawTenantClient.execute({
-    sql: `INSERT OR REPLACE INTO farm_settings (id, farm_name, eggs_per_tray, currency, device_id, tier, onboarding_completed, created_at, updated_at) VALUES ('default', ?, ?, ?, 'CLOUD', ?, 1, ?, ?)`,
-    args: [farmName, eggsPerTray, currency, tier, now, now],
-  })
+      // 4. Bootstrap farm settings in tenant database
+      await rawTenantClient.execute({
+        sql: `INSERT OR REPLACE INTO farm_settings (id, farm_name, eggs_per_tray, currency, device_id, tier, onboarding_completed, created_at, updated_at) VALUES ('default', ?, ?, ?, 'CLOUD', ?, 1, ?, ?)`,
+        args: [farmName, eggsPerTray, currency, tier, now, now],
+      })
+    }
+    finally {
+      rawTenantClient.close()
+    }
 
-  // 5. Register tenant in Control DB
-  await controlDb.insert(controlSchema.tenants).values({
-    id: tenantId,
-    name: farmName,
-    tier,
-    eggsPerTray,
-    currency,
-    dbUrl,
-    dbAuthToken,
-    createdAt: now,
-    updatedAt: now,
-  })
+    // 5. Register tenant & owner membership atomically in Control DB
+    await controlDb.transaction(async (tx) => {
+      await tx.insert(controlSchema.tenants).values({
+        id: tenantId,
+        name: farmName,
+        currency,
+        eggsPerTray,
+        dbUrl,
+        dbAuthToken,
+        tier,
+        createdAt: now,
+        updatedAt: now,
+      })
 
-  // 6. Register owner membership in Control DB
-  await controlDb.insert(controlSchema.memberships).values({
-    id: randomUUID(),
-    tenantId,
-    userId: params.ownerUid,
-    createdAt: now,
-    updatedAt: now,
-  })
+      await tx.insert(controlSchema.memberships).values({
+        id: randomUUID(),
+        tenantId,
+        userId: params.ownerUid,
+        createdAt: now,
+        updatedAt: now,
+      })
+    })
+  }
+  catch (err) {
+    // Compensating cleanup if tenant DB init or Control DB registration fails
+    await controlDb
+      .delete(controlSchema.tenants)
+      .where(eq(controlSchema.tenants.id, tenantId))
+      .catch(() => {})
+
+    if (dbUrl.startsWith('libsql://') && createdDb.dbName && createdDb.tursoOrg && createdDb.tursoApiToken) {
+      await deleteTursoDatabaseBestEffort(createdDb.tursoOrg, createdDb.tursoApiToken, createdDb.dbName)
+    }
+    throw err
+  }
 
   return { tenantId, dbUrl }
 }

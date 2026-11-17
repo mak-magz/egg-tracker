@@ -22,6 +22,20 @@
   - `NUXT_TURSO_CONTROL_URL`: URL of the production Turso Control DB.
   - `NUXT_TURSO_CONTROL_AUTH_TOKEN`: Auth token for the production Turso Control DB.
 
+## Runtime environment (`NODE_ENV` and `VERCEL`)
+- **Do not hardcode `NODE_ENV` in `.env`:** Nuxt, Vitest, and Vercel manage `NODE_ENV` automatically for each lifecycle, and hardcoding it in `.env` can override build or test modes.
+- **Local development & testing:**
+  - `bun run dev` sets `NODE_ENV=development`; `bun run build` sets `NODE_ENV=production`.
+  - `bun run test:unit` (Vitest) sets `NODE_ENV=test`.
+  - `server/utils/env.ts` exports `getNodeEnv()` (returns trimmed `NODE_ENV` or `'development'` when unset/blank), `isProductionEnv()`, and `isServerlessEnv()`.
+- **Standalone CLI (`bun run provision`):**
+  - Runs directly via `bun --env-file=.env server/cli/provision.ts` outside Nuxt/Nitro, where Bun leaves `NODE_ENV` unset.
+  - `main()` in `server/cli/provision.ts` defaults an unset or blank `NODE_ENV` to `'development'` before any database or Firebase initialization, while preserving any explicit `NODE_ENV` passed on the command line (e.g., `NODE_ENV=production bun run provision ...`).
+- **Vercel production & previews:**
+  - Vercel sets `VERCEL=1` at runtime (in both production and preview deployments) and builds Nuxt with `NODE_ENV=production`.
+  - `isProductionEnv()` returns `true` when `getNodeEnv() === 'production'` or `Boolean(process.env.VERCEL)` is truthy, ensuring production-grade auth/cookie checks on all Vercel deployments.
+  - `isServerlessEnv()` detects `VERCEL`, `AWS_LAMBDA_FUNCTION_NAME`, or `NETLIFY` so serverless runtimes treat the bundle directory as read-only (e.g., redirecting relative `file:` libSQL paths to `os.tmpdir()`).
+
 ## Firebase & Turso checklist
 - [ ] Firebase Auth > Sign-in method: Email/Password enabled. Disable anonymous sign-in or public user registration (farms & owners are provisioned via `bun run provision`).
 - [ ] Firebase Auth > Authorized domains: Add your production and preview Vercel domains.
