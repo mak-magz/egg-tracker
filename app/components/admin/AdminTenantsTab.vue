@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { AdminInviteCodeItem, AdminTenantItem } from '~/composables/useAdmin'
+import { useDebounceFn } from '@vueuse/core'
+import type { AdminInviteCodeItem, AdminInviteCodeStatus, AdminTenantItem } from '~/composables/useAdmin'
 import { sheetUi } from '~/utils/sheet-ui'
 
 const admin = useAdmin()
@@ -19,9 +20,26 @@ const creatingInvite = ref(false)
 const createdInvite = ref<AdminInviteCodeItem | null>(null)
 const revokingInviteId = ref<string | null>(null)
 
+function loadTenants(page = admin.tenantsPage.value, limit = admin.tenantsLimit.value) {
+  admin.fetchTenants({
+    page,
+    limit,
+    search: admin.tenantFilters.search,
+    tier: admin.tenantFilters.tier,
+  })
+}
+
+function loadInviteCodes(
+  page = admin.inviteCodesPage.value,
+  limit = admin.inviteCodesLimit.value,
+  status = admin.inviteCodesStatus.value,
+) {
+  admin.fetchInviteCodes({ page, limit, status })
+}
+
 onMounted(() => {
-  admin.fetchTenants()
-  admin.fetchInviteCodes()
+  loadTenants(1, admin.tenantsLimit.value)
+  loadInviteCodes(1, admin.inviteCodesLimit.value, admin.inviteCodesStatus.value)
 })
 
 const tierOptions = [
@@ -30,17 +48,53 @@ const tierOptions = [
   { label: 'Free Tier', value: 'free' },
 ]
 
+const inviteStatusPills: Array<{ id: 'all' | AdminInviteCodeStatus, label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'redeemed', label: 'Redeemed' },
+  { id: 'revoked', label: 'Revoked' },
+]
+
+const hasTenantFilter = computed(() =>
+  Boolean(admin.tenantFilters.search.trim()) || admin.tenantFilters.tier !== 'all',
+)
+
+const debouncedSearch = useDebounceFn(() => {
+  loadTenants(1, admin.tenantsLimit.value)
+}, 250)
+
 function onSearch() {
-  admin.fetchTenants({
-    search: admin.tenantFilters.search,
-    tier: admin.tenantFilters.tier,
-  })
+  debouncedSearch()
+}
+
+function onTierChange() {
+  loadTenants(1, admin.tenantsLimit.value)
 }
 
 function clearFilters() {
   admin.tenantFilters.search = ''
   admin.tenantFilters.tier = 'all'
-  admin.fetchTenants()
+  loadTenants(1, admin.tenantsLimit.value)
+}
+
+function onTenantsPageChange(nextPage: number) {
+  loadTenants(nextPage, admin.tenantsLimit.value)
+}
+
+function onTenantsLimitChange(nextLimit: number) {
+  loadTenants(1, nextLimit)
+}
+
+function selectInviteStatus(status: 'all' | AdminInviteCodeStatus) {
+  loadInviteCodes(1, admin.inviteCodesLimit.value, status)
+}
+
+function onInviteCodesPageChange(nextPage: number) {
+  loadInviteCodes(nextPage, admin.inviteCodesLimit.value, admin.inviteCodesStatus.value)
+}
+
+function onInviteCodesLimitChange(nextLimit: number) {
+  loadInviteCodes(1, nextLimit, admin.inviteCodesStatus.value)
 }
 
 function openTenantDrawer(tenant: AdminTenantItem) {
@@ -58,7 +112,7 @@ function copyToClipboard(text: string, label = 'Copied to clipboard') {
 
 function onTenantProvisioned() {
   provisionModalOpen.value = false
-  admin.fetchTenants()
+  loadTenants(1, admin.tenantsLimit.value)
 }
 
 function getInviteDisplayStatus(item: AdminInviteCodeItem): {
@@ -170,11 +224,8 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
           v-model="admin.tenantFilters.tier"
           :items="tierOptions"
           class="w-full sm:w-44"
-          @update:model-value="onSearch"
+          @update:model-value="onTierChange"
         />
-        <span class="text-xs text-muted self-center">
-          Showing {{ admin.tenants.value.length }} of {{ admin.tenantsTotal.value }} farms
-        </span>
       </div>
 
       <UButton
@@ -187,9 +238,30 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
       />
     </div>
 
+    <!-- Tenants Error Alert -->
+    <UAlert
+      v-if="admin.tenantsError.value"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-alert-circle"
+      title="Couldn't load farms"
+      description="Check your connection and try again."
+    >
+      <template #actions>
+        <UButton
+          color="error"
+          variant="outline"
+          size="sm"
+          label="Retry"
+          class="min-h-11 sm:min-h-9"
+          @click="loadTenants(admin.tenantsPage.value, admin.tenantsLimit.value)"
+        />
+      </template>
+    </UAlert>
+
     <!-- Skeletons -->
     <div
-      v-if="admin.tenantsLoading.value"
+      v-if="admin.tenantsLoading.value && admin.tenants.value.length === 0"
       class="space-y-3"
     >
       <USkeleton
@@ -201,25 +273,28 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
 
     <!-- Empty State -->
     <div
-      v-else-if="admin.tenants.value.length === 0"
+      v-else-if="!admin.tenantsLoading.value && admin.tenants.value.length === 0"
       class="flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-default"
     >
       <UIcon
-        name="i-lucide-building-2"
+        :name="hasTenantFilter ? 'i-lucide-filter-x' : 'i-lucide-building-2'"
         class="size-12 text-muted mb-3"
       />
       <h3 class="text-base font-bold text-highlighted mb-1">
-        {{ admin.tenantFilters.search ? 'No matching farms found' : 'No tenant farms registered yet' }}
+        {{ hasTenantFilter ? 'No matching farms found' : 'No tenant farms registered yet' }}
       </h3>
       <p class="text-sm text-muted max-w-sm mb-4">
-        {{ admin.tenantFilters.search ? `No farms match "${admin.tenantFilters.search}".` : 'Click "Provision New Farm" to create your first cloud database and onboard an egg farm.' }}
+        {{ hasTenantFilter
+          ? 'No farms match the current search or tier filter.'
+          : 'Click "Provision New Farm" to create your first cloud database and onboard an egg farm.' }}
       </p>
       <UButton
-        v-if="admin.tenantFilters.search"
+        v-if="hasTenantFilter"
         color="neutral"
         variant="outline"
         size="sm"
         label="Clear Filters"
+        class="min-h-11 sm:min-h-9"
         @click="clearFilters"
       />
       <UButton
@@ -228,14 +303,16 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
         size="md"
         icon="i-lucide-plus"
         label="Provision New Farm"
+        class="min-h-11 sm:min-h-9"
         @click="provisionModalOpen = true"
       />
     </div>
 
     <!-- Desktop Table View -->
     <div
-      v-else
-      class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40"
+      v-else-if="admin.tenants.value.length > 0"
+      class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.tenantsLoading.value }"
     >
       <table class="w-full text-left text-sm">
         <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
@@ -333,7 +410,8 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
     <!-- Mobile Cards View -->
     <div
       v-if="admin.tenants.value.length > 0"
-      class="md:hidden space-y-3"
+      class="md:hidden space-y-3 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.tenantsLoading.value }"
     >
       <div
         v-for="tenant in admin.tenants.value"
@@ -390,6 +468,16 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
       </div>
     </div>
 
+    <AdminTablePagination
+      :page="admin.tenantsPage.value"
+      :limit="admin.tenantsLimit.value"
+      :total="admin.tenantsTotal.value"
+      :page-size-options="[10, 20, 50]"
+      :loading="admin.tenantsLoading.value"
+      @update:page="onTenantsPageChange"
+      @update:limit="onTenantsLimitChange"
+    />
+
     <!-- Invite Codes Panel -->
     <div class="pt-6 border-t border-default space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -411,6 +499,47 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
         />
       </div>
 
+      <!-- Invite Status Filter Pills -->
+      <div
+        role="group"
+        aria-label="Filter invite codes by status"
+        class="flex items-center gap-1.5 p-1 rounded-xl bg-muted/20 border border-default/50 w-fit max-w-full overflow-x-auto"
+      >
+        <UButton
+          v-for="pill in inviteStatusPills"
+          :key="pill.id"
+          :color="admin.inviteCodesStatus.value === pill.id ? 'primary' : 'neutral'"
+          :variant="admin.inviteCodesStatus.value === pill.id ? 'subtle' : 'ghost'"
+          size="xs"
+          class="rounded-lg font-medium cursor-pointer shrink-0 min-h-11 sm:min-h-8"
+          :aria-pressed="admin.inviteCodesStatus.value === pill.id"
+          @click="selectInviteStatus(pill.id)"
+        >
+          {{ pill.label }}
+        </UButton>
+      </div>
+
+      <!-- Invite Codes Error Alert -->
+      <UAlert
+        v-if="admin.inviteCodesError.value"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-alert-circle"
+        title="Couldn't load invite codes"
+        description="Check your connection and try again."
+      >
+        <template #actions>
+          <UButton
+            color="error"
+            variant="outline"
+            size="sm"
+            label="Retry"
+            class="min-h-11 sm:min-h-9"
+            @click="loadInviteCodes(admin.inviteCodesPage.value, admin.inviteCodesLimit.value, admin.inviteCodesStatus.value)"
+          />
+        </template>
+      </UAlert>
+
       <div
         v-if="admin.inviteCodesLoading.value && admin.inviteCodes.value.length === 0"
         class="py-6 text-center text-sm text-muted"
@@ -419,16 +548,30 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
       </div>
 
       <div
-        v-else-if="admin.inviteCodes.value.length === 0"
-        class="rounded-2xl border border-default bg-elevated/30 py-8 px-4 text-center text-sm text-muted"
+        v-else-if="!admin.inviteCodesLoading.value && admin.inviteCodes.value.length === 0"
+        class="rounded-2xl border border-default bg-elevated/30 py-8 px-4 text-center space-y-3"
       >
-        No invite codes generated yet.
+        <p class="text-sm text-muted">
+          {{ admin.inviteCodesStatus.value === 'all'
+            ? 'No invite codes generated yet.'
+            : `No ${admin.inviteCodesStatus.value} invite codes found.` }}
+        </p>
+        <UButton
+          v-if="admin.inviteCodesStatus.value !== 'all'"
+          color="neutral"
+          variant="outline"
+          size="sm"
+          label="Show All Codes"
+          class="min-h-11 sm:min-h-9"
+          @click="selectInviteStatus('all')"
+        />
       </div>
 
       <!-- Desktop Invite Codes Table -->
       <div
-        v-else
-        class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/30"
+        v-else-if="admin.inviteCodes.value.length > 0"
+        class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/30 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.inviteCodesLoading.value }"
       >
         <table class="w-full text-left border-collapse">
           <thead>
@@ -547,7 +690,8 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
       <!-- Mobile Invite Codes Cards -->
       <div
         v-if="admin.inviteCodes.value.length > 0"
-        class="md:hidden space-y-3"
+        class="md:hidden space-y-3 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.inviteCodesLoading.value }"
       >
         <div
           v-for="item in admin.inviteCodes.value"
@@ -620,6 +764,16 @@ async function handleRevokeInvite(item: AdminInviteCodeItem) {
           </div>
         </div>
       </div>
+
+      <AdminTablePagination
+        :page="admin.inviteCodesPage.value"
+        :limit="admin.inviteCodesLimit.value"
+        :total="admin.inviteCodesTotal.value"
+        :page-size-options="[10, 20, 50]"
+        :loading="admin.inviteCodesLoading.value"
+        @update:page="onInviteCodesPageChange"
+        @update:limit="onInviteCodesLimitChange"
+      />
     </div>
 
     <!-- Generate Invite Code Modal -->

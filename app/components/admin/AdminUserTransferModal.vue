@@ -18,20 +18,26 @@ const selectedTenantId = ref('')
 const submitting = ref(false)
 
 const tenantOptions = computed(() =>
-  admin.tenants.value.map(t => ({
+  admin.tenantOptions.value.map(t => ({
     label: `${t.name} (${t.id.slice(0, 8)}...)`,
     value: t.id,
   })),
 )
 
-watch(() => props.user, (u) => {
+watch(open, (isOpen) => {
+  if (isOpen && admin.tenantOptions.value.length === 0) {
+    void admin.fetchTenantOptions()
+  }
+}, { immediate: true })
+
+watch([() => props.user, tenantOptions], ([u, options]) => {
   if (u?.tenantId) {
     selectedTenantId.value = u.tenantId
   }
-  else if (tenantOptions.value[0]) {
-    selectedTenantId.value = tenantOptions.value[0].value
+  else if (!selectedTenantId.value && options[0]) {
+    selectedTenantId.value = options[0].value
   }
-  else {
+  else if (!u) {
     selectedTenantId.value = ''
   }
 }, { immediate: true })
@@ -114,6 +120,7 @@ const ui = sheetUi(480)
           <USelect
             v-model="selectedTenantId"
             :items="tenantOptions"
+            :loading="admin.tenantOptionsLoading.value"
             placeholder="Choose an egg farm..."
             class="w-full"
           />

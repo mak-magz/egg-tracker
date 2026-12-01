@@ -1,14 +1,37 @@
 <script setup lang="ts">
+import { useDebounceFn } from '@vueuse/core'
+
 const admin = useAdmin()
 
 const search = ref('')
 
+function loadLogs(page = admin.auditPage.value, limit = admin.auditLimit.value) {
+  admin.fetchAuditLogs(page, limit, search.value)
+}
+
 onMounted(() => {
-  admin.fetchAuditLogs(1, 50)
+  loadLogs(1, admin.auditLimit.value)
 })
 
+const debouncedSearch = useDebounceFn(() => {
+  loadLogs(1, admin.auditLimit.value)
+}, 250)
+
 function onSearch() {
-  admin.fetchAuditLogs(1, 50, search.value)
+  debouncedSearch()
+}
+
+function clearSearch() {
+  search.value = ''
+  loadLogs(1, admin.auditLimit.value)
+}
+
+function onPageChange(nextPage: number) {
+  loadLogs(nextPage, admin.auditLimit.value)
+}
+
+function onLimitChange(nextLimit: number) {
+  loadLogs(1, nextLimit)
 }
 </script>
 
@@ -23,14 +46,32 @@ function onSearch() {
         class="w-full sm:max-w-md"
         @update:model-value="onSearch"
       />
-      <span class="text-xs text-muted">
-        Showing {{ admin.auditLogs.value.length }} of {{ admin.auditTotal.value }} actions
-      </span>
     </div>
 
-    <!-- Skeletons -->
+    <!-- Error Alert -->
+    <UAlert
+      v-if="admin.auditError.value"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-alert-circle"
+      title="Couldn't load audit logs"
+      description="Check your connection and try again."
+    >
+      <template #actions>
+        <UButton
+          color="error"
+          variant="outline"
+          size="sm"
+          label="Retry"
+          class="min-h-11 sm:min-h-9"
+          @click="loadLogs(admin.auditPage.value, admin.auditLimit.value)"
+        />
+      </template>
+    </UAlert>
+
+    <!-- Initial Skeletons -->
     <div
-      v-if="admin.auditLoading.value"
+      v-if="admin.auditLoading.value && admin.auditLogs.value.length === 0"
       class="space-y-3"
     >
       <USkeleton
@@ -42,25 +83,37 @@ function onSearch() {
 
     <!-- Empty State -->
     <div
-      v-else-if="admin.auditLogs.value.length === 0"
+      v-else-if="!admin.auditLoading.value && admin.auditLogs.value.length === 0"
       class="flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-default"
     >
       <UIcon
-        name="i-lucide-scroll"
+        :name="search.trim() ? 'i-lucide-filter-x' : 'i-lucide-scroll'"
         class="size-12 text-muted mb-3"
       />
       <h3 class="text-base font-bold text-highlighted mb-1">
-        No administrative actions recorded yet
+        {{ search.trim() ? 'No matching audit logs' : 'No administrative actions recorded yet' }}
       </h3>
-      <p class="text-sm text-muted max-w-sm">
-        All operator actions (provisioning, settings updates, user reassignments) will be logged here.
+      <p class="text-sm text-muted max-w-sm mb-4">
+        {{ search.trim()
+          ? `No audit logs match "${search.trim()}".`
+          : 'All operator actions (provisioning, settings updates, user reassignments) will be logged here.' }}
       </p>
+      <UButton
+        v-if="search.trim()"
+        color="neutral"
+        variant="outline"
+        size="sm"
+        label="Clear Search"
+        class="min-h-11 sm:min-h-9"
+        @click="clearSearch"
+      />
     </div>
 
     <!-- Table -->
     <div
-      v-else
-      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40"
+      v-else-if="admin.auditLogs.value.length > 0"
+      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.auditLoading.value }"
     >
       <table class="w-full text-left text-sm">
         <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
@@ -113,5 +166,15 @@ function onSearch() {
         </tbody>
       </table>
     </div>
+
+    <AdminTablePagination
+      :page="admin.auditPage.value"
+      :limit="admin.auditLimit.value"
+      :total="admin.auditTotal.value"
+      :page-size-options="[10, 20, 50]"
+      :loading="admin.auditLoading.value"
+      @update:page="onPageChange"
+      @update:limit="onLimitChange"
+    />
   </div>
 </template>

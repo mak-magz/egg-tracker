@@ -6,9 +6,21 @@ const admin = useAdmin()
 const selectedTenantId = ref<string | null>(null)
 const inspectorOpen = ref(false)
 
+function loadTelemetry(page = admin.syncTelemetryPage.value, limit = admin.syncTelemetryLimit.value) {
+  admin.fetchSyncTelemetry({ page, limit })
+}
+
 onMounted(() => {
-  admin.fetchSyncTelemetry()
+  loadTelemetry(1, admin.syncTelemetryLimit.value)
 })
+
+function onPageChange(nextPage: number) {
+  loadTelemetry(nextPage, admin.syncTelemetryLimit.value)
+}
+
+function onLimitChange(nextLimit: number) {
+  loadTelemetry(1, nextLimit)
+}
 
 function openInspector(item: AdminSyncTelemetryItem) {
   selectedTenantId.value = item.tenantId
@@ -43,13 +55,34 @@ function healthColor(h: string) {
         label="Refresh"
         :loading="admin.syncLoading.value"
         class="min-h-11 sm:min-h-9"
-        @click="admin.fetchSyncTelemetry"
+        @click="loadTelemetry(admin.syncTelemetryPage.value, admin.syncTelemetryLimit.value)"
       />
     </div>
 
+    <!-- Error Alert -->
+    <UAlert
+      v-if="admin.syncTelemetryError.value"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-alert-circle"
+      title="Couldn't load sync telemetry"
+      description="Check your connection and try again."
+    >
+      <template #actions>
+        <UButton
+          color="error"
+          variant="outline"
+          size="sm"
+          label="Retry"
+          class="min-h-11 sm:min-h-9"
+          @click="loadTelemetry(admin.syncTelemetryPage.value, admin.syncTelemetryLimit.value)"
+        />
+      </template>
+    </UAlert>
+
     <!-- Skeletons -->
     <div
-      v-if="admin.syncLoading.value"
+      v-if="admin.syncLoading.value && admin.syncTelemetry.value.length === 0"
       class="space-y-3"
     >
       <USkeleton
@@ -59,10 +92,28 @@ function healthColor(h: string) {
       />
     </div>
 
+    <!-- Empty State -->
+    <div
+      v-else-if="!admin.syncLoading.value && admin.syncTelemetry.value.length === 0"
+      class="flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-default"
+    >
+      <UIcon
+        name="i-lucide-activity"
+        class="size-12 text-muted mb-3"
+      />
+      <h3 class="text-base font-bold text-highlighted mb-1">
+        No sync telemetry recorded yet
+      </h3>
+      <p class="text-sm text-muted max-w-sm">
+        Cloud sync telemetry will appear here once tenant farms are provisioned.
+      </p>
+    </div>
+
     <!-- Table -->
     <div
-      v-else
-      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40"
+      v-else-if="admin.syncTelemetry.value.length > 0"
+      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.syncLoading.value }"
     >
       <table class="w-full text-left text-sm">
         <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
@@ -149,6 +200,16 @@ function healthColor(h: string) {
         </tbody>
       </table>
     </div>
+
+    <AdminTablePagination
+      :page="admin.syncTelemetryPage.value"
+      :limit="admin.syncTelemetryLimit.value"
+      :total="admin.syncTelemetryTotal.value"
+      :page-size-options="[10, 20, 50]"
+      :loading="admin.syncLoading.value"
+      @update:page="onPageChange"
+      @update:limit="onLimitChange"
+    />
 
     <!-- Sync Inspector Drawer -->
     <AdminSyncInspectorDrawer

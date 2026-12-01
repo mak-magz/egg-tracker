@@ -41,6 +41,17 @@ export interface AdminTenantItem {
 export interface AdminTenantsResponse {
   tenants: AdminTenantItem[]
   total: number
+  page: number
+  limit: number
+}
+
+export interface AdminTenantOption {
+  id: string
+  name: string
+}
+
+export interface AdminTenantOptionsResponse {
+  options: AdminTenantOption[]
 }
 
 export interface AdminTenantMember {
@@ -157,6 +168,9 @@ export interface AdminBatchMigrationResponse {
 
 export interface AdminSyncTelemetryResponse {
   telemetry: AdminSyncTelemetryItem[]
+  total: number
+  page: number
+  limit: number
 }
 
 export interface AdminChangeLogItem {
@@ -178,6 +192,9 @@ export interface AdminChangeLogResponse {
 
 export interface AdminSyncIssuesResponse {
   issues: AdminSyncIssueItem[]
+  total: number
+  page: number
+  limit: number
 }
 
 export interface AdminAuditLogItem {
@@ -219,6 +236,13 @@ export interface AdminCreateInviteCodeInput {
   expiresInDays?: number
 }
 
+export interface AdminInviteCodesResponse {
+  inviteCodes: AdminInviteCodeItem[]
+  total: number
+  page: number
+  limit: number
+}
+
 export function useAdmin() {
   const accessDenied = useState<boolean>('admin:accessDenied', () => false)
   const metrics = useState<AdminMetricsResponse | null>('admin:metrics', () => null)
@@ -227,29 +251,48 @@ export function useAdmin() {
 
   const tenants = useState<AdminTenantItem[]>('admin:tenants', () => [])
   const tenantsTotal = useState<number>('admin:tenantsTotal', () => 0)
+  const tenantsPage = useState<number>('admin:tenantsPage', () => 1)
+  const tenantsLimit = useState<number>('admin:tenantsLimit', () => 20)
   const tenantsLoading = ref(false)
+  const tenantsError = ref<string | null>(null)
   const tenantFilters = reactive({
     search: '',
     tier: 'all',
   })
+  const tenantOptions = useState<AdminTenantOption[]>('admin:tenantOptions', () => [])
+  const tenantOptionsLoading = ref(false)
 
   const inviteCodes = useState<AdminInviteCodeItem[]>('admin:inviteCodes', () => [])
+  const inviteCodesTotal = useState<number>('admin:inviteCodesTotal', () => 0)
+  const inviteCodesPage = useState<number>('admin:inviteCodesPage', () => 1)
+  const inviteCodesLimit = useState<number>('admin:inviteCodesLimit', () => 10)
+  const inviteCodesStatus = useState<'all' | AdminInviteCodeStatus>('admin:inviteCodesStatus', () => 'all')
   const inviteCodesLoading = ref(false)
+  const inviteCodesError = ref<string | null>(null)
 
   const users = useState<AdminUserItem[]>('admin:users', () => [])
   const usersTotal = useState<number>('admin:usersTotal', () => 0)
   const usersLoading = ref(false)
+  const usersError = ref<string | null>(null)
   const userSearch = ref('')
 
   const migrations = useState<AdminMigrationsResponse | null>('admin:migrations', () => null)
   const migrationsLoading = ref(false)
+  const migrationsError = ref<string | null>(null)
 
   const syncTelemetry = useState<AdminSyncTelemetryItem[]>('admin:syncTelemetry', () => [])
+  const syncTelemetryTotal = useState<number>('admin:syncTelemetryTotal', () => 0)
+  const syncTelemetryPage = useState<number>('admin:syncTelemetryPage', () => 1)
+  const syncTelemetryLimit = useState<number>('admin:syncTelemetryLimit', () => 20)
   const syncLoading = ref(false)
+  const syncTelemetryError = ref<string | null>(null)
 
   const auditLogs = useState<AdminAuditLogItem[]>('admin:auditLogs', () => [])
   const auditTotal = useState<number>('admin:auditTotal', () => 0)
+  const auditPage = useState<number>('admin:auditPage', () => 1)
+  const auditLimit = useState<number>('admin:auditLimit', () => 50)
   const auditLoading = ref(false)
+  const auditError = ref<string | null>(null)
 
   async function getAuthToken(): Promise<string | null> {
     if (!import.meta.client) return null
@@ -320,20 +363,46 @@ export function useAdmin() {
     }
   }
 
-  async function fetchTenants(params?: { search?: string, tier?: string }) {
-    tenantsLoading.value = true
-    try {
-      const query = new URLSearchParams()
-      if (params?.search?.trim()) query.set('search', params.search.trim())
-      if (params?.tier && params.tier !== 'all') query.set('tier', params.tier)
+  async function fetchTenants(params?: { page?: number, limit?: number, search?: string, tier?: string }) {
+    const page = params?.page ?? tenantsPage.value
+    const limit = params?.limit ?? tenantsLimit.value
+    const search = params?.search !== undefined ? params.search : tenantFilters.search
+    const tier = params?.tier !== undefined ? params.tier : tenantFilters.tier
 
-      const qs = query.toString() ? `?${query.toString()}` : ''
-      const res = await adminFetch<AdminTenantsResponse>(`/api/admin/tenants${qs}`)
+    tenantsPage.value = page
+    tenantsLimit.value = limit
+    tenantsLoading.value = true
+    tenantsError.value = null
+    try {
+      const query = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+      })
+      if (search?.trim()) query.set('search', search.trim())
+      if (tier && tier !== 'all') query.set('tier', tier)
+
+      const res = await adminFetch<AdminTenantsResponse>(`/api/admin/tenants?${query.toString()}`)
       tenants.value = res.tenants
       tenantsTotal.value = res.total
+      tenantsPage.value = res.page ?? page
+      tenantsLimit.value = res.limit ?? limit
+    }
+    catch {
+      tenantsError.value = 'Failed to load farms'
     }
     finally {
       tenantsLoading.value = false
+    }
+  }
+
+  async function fetchTenantOptions() {
+    tenantOptionsLoading.value = true
+    try {
+      const res = await adminFetch<AdminTenantOptionsResponse>('/api/admin/tenants/options')
+      tenantOptions.value = res.options
+    }
+    finally {
+      tenantOptionsLoading.value = false
     }
   }
 
@@ -363,11 +432,15 @@ export function useAdmin() {
 
   async function fetchUsers(search?: string) {
     usersLoading.value = true
+    usersError.value = null
     try {
       const qs = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''
       const res = await adminFetch<AdminUsersResponse>(`/api/admin/users${qs}`)
       users.value = res.users
       usersTotal.value = res.total
+    }
+    catch {
+      usersError.value = 'Failed to load users'
     }
     finally {
       usersLoading.value = false
@@ -400,11 +473,30 @@ export function useAdmin() {
     })
   }
 
-  async function fetchInviteCodes() {
+  async function fetchInviteCodes(params?: { page?: number, limit?: number, status?: 'all' | AdminInviteCodeStatus }) {
+    const page = params?.page ?? inviteCodesPage.value
+    const limit = params?.limit ?? inviteCodesLimit.value
+    const status = params?.status ?? inviteCodesStatus.value
+
+    inviteCodesPage.value = page
+    inviteCodesLimit.value = limit
+    inviteCodesStatus.value = status
     inviteCodesLoading.value = true
+    inviteCodesError.value = null
     try {
-      const res = await adminFetch<{ inviteCodes: AdminInviteCodeItem[] }>('/api/admin/invite-codes')
+      const query = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+        status,
+      })
+      const res = await adminFetch<AdminInviteCodesResponse>(`/api/admin/invite-codes?${query.toString()}`)
       inviteCodes.value = res.inviteCodes
+      inviteCodesTotal.value = res.total
+      inviteCodesPage.value = res.page ?? page
+      inviteCodesLimit.value = res.limit ?? limit
+    }
+    catch {
+      inviteCodesError.value = 'Failed to load invite codes'
     }
     finally {
       inviteCodesLoading.value = false
@@ -416,7 +508,12 @@ export function useAdmin() {
       method: 'POST',
       body: input,
     })
-    inviteCodes.value = [res.inviteCode, ...inviteCodes.value]
+    inviteCodesPage.value = 1
+    await fetchInviteCodes({
+      page: 1,
+      limit: inviteCodesLimit.value,
+      status: inviteCodesStatus.value,
+    })
     return res.inviteCode
   }
 
@@ -434,9 +531,13 @@ export function useAdmin() {
 
   async function fetchMigrations() {
     migrationsLoading.value = true
+    migrationsError.value = null
     try {
       const res = await adminFetch<AdminMigrationsResponse>('/api/admin/migrations')
       migrations.value = res
+    }
+    catch {
+      migrationsError.value = 'Failed to load migrations'
     }
     finally {
       migrationsLoading.value = false
@@ -457,11 +558,27 @@ export function useAdmin() {
     })
   }
 
-  async function fetchSyncTelemetry() {
+  async function fetchSyncTelemetry(params?: { page?: number, limit?: number }) {
+    const page = params?.page ?? syncTelemetryPage.value
+    const limit = params?.limit ?? syncTelemetryLimit.value
+
+    syncTelemetryPage.value = page
+    syncTelemetryLimit.value = limit
     syncLoading.value = true
+    syncTelemetryError.value = null
     try {
-      const res = await adminFetch<AdminSyncTelemetryResponse>('/api/admin/sync/telemetry')
+      const query = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+      })
+      const res = await adminFetch<AdminSyncTelemetryResponse>(`/api/admin/sync/telemetry?${query.toString()}`)
       syncTelemetry.value = res.telemetry
+      syncTelemetryTotal.value = res.total
+      syncTelemetryPage.value = res.page ?? page
+      syncTelemetryLimit.value = res.limit ?? limit
+    }
+    catch {
+      syncTelemetryError.value = 'Failed to load sync telemetry'
     }
     finally {
       syncLoading.value = false
@@ -475,8 +592,9 @@ export function useAdmin() {
     return await adminFetch<AdminChangeLogResponse>(`/api/admin/sync/tenants/${encodeURIComponent(tenantId)}/change-log?${query.toString()}`)
   }
 
-  async function fetchSyncIssues(tenantId: string): Promise<AdminSyncIssuesResponse> {
-    return await adminFetch<AdminSyncIssuesResponse>(`/api/admin/sync/tenants/${encodeURIComponent(tenantId)}/issues`)
+  async function fetchSyncIssues(tenantId: string, page = 1, limit = 20): Promise<AdminSyncIssuesResponse> {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return await adminFetch<AdminSyncIssuesResponse>(`/api/admin/sync/tenants/${encodeURIComponent(tenantId)}/issues?${query.toString()}`)
   }
 
   async function prepareFreshSnapshot(tenantId: string) {
@@ -485,14 +603,22 @@ export function useAdmin() {
     })
   }
 
-  async function fetchAuditLogs(page = 1, limit = 50, query?: string) {
+  async function fetchAuditLogs(page = auditPage.value, limit = auditLimit.value, query?: string) {
+    auditPage.value = page
+    auditLimit.value = limit
     auditLoading.value = true
+    auditError.value = null
     try {
       const q = new URLSearchParams({ page: String(page), limit: String(limit) })
       if (query?.trim()) q.set('query', query.trim())
       const res = await adminFetch<AdminAuditLogsResponse>(`/api/admin/audit-logs?${q.toString()}`)
       auditLogs.value = res.logs
       auditTotal.value = res.total
+      auditPage.value = res.page ?? page
+      auditLimit.value = res.limit ?? limit
+    }
+    catch {
+      auditError.value = 'Failed to load audit logs'
     }
     finally {
       auditLoading.value = false
@@ -506,27 +632,47 @@ export function useAdmin() {
     metricsError,
     tenants,
     tenantsTotal,
+    tenantsPage,
+    tenantsLimit,
     tenantsLoading,
+    tenantsError,
     tenantFilters,
+    tenantOptions,
+    tenantOptionsLoading,
     inviteCodes,
+    inviteCodesTotal,
+    inviteCodesPage,
+    inviteCodesLimit,
+    inviteCodesStatus,
     inviteCodesLoading,
+    inviteCodesError,
     fetchInviteCodes,
     createInviteCode,
     revokeInviteCode,
     users,
     usersTotal,
     usersLoading,
+    usersError,
     userSearch,
     migrations,
     migrationsLoading,
+    migrationsError,
     syncTelemetry,
+    syncTelemetryTotal,
+    syncTelemetryPage,
+    syncTelemetryLimit,
     syncLoading,
+    syncTelemetryError,
     auditLogs,
     auditTotal,
+    auditPage,
+    auditLimit,
     auditLoading,
+    auditError,
     checkAccess,
     fetchMetrics,
     fetchTenants,
+    fetchTenantOptions,
     fetchTenantDetails,
     provisionTenant,
     updateTenantSettings,

@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { useDebounceFn } from '@vueuse/core'
 import type { AdminUserItem } from '~/composables/useAdmin'
+import { filterAdminUsers, paginateSlice, type UserRoleFilter } from '~/utils/admin-pagination'
 
 const admin = useAdmin()
 const toast = useToast()
@@ -7,18 +9,26 @@ const toast = useToast()
 const selectedUser = ref<AdminUserItem | null>(null)
 const transferModalOpen = ref(false)
 
-type UserFilterType = 'all' | 'tenant' | 'admin'
-const userTypeFilter = ref<UserFilterType>('all')
+const userTypeFilter = ref<UserRoleFilter>('all')
+const page = ref(1)
+const limit = ref(20)
 
 onMounted(() => {
-  admin.fetchUsers()
-  if (admin.tenants.value.length === 0) {
-    admin.fetchTenants()
-  }
+  admin.fetchUsers(admin.userSearch.value)
 })
 
-function onSearch() {
+const debouncedSearch = useDebounceFn(() => {
+  page.value = 1
   admin.fetchUsers(admin.userSearch.value)
+}, 250)
+
+function onSearch() {
+  debouncedSearch()
+}
+
+function selectRoleFilter(role: UserRoleFilter) {
+  userTypeFilter.value = role
+  page.value = 1
 }
 
 const counts = computed(() => {
@@ -34,16 +44,8 @@ const filterPills = computed(() => [
   { id: 'admin' as const, label: 'Platform Admins', count: counts.value.admins, icon: 'i-lucide-shield-check' },
 ])
 
-const displayedUsers = computed(() => {
-  let list = admin.users.value
-  if (userTypeFilter.value === 'tenant') {
-    list = list.filter(u => !u.isAdmin)
-  }
-  else if (userTypeFilter.value === 'admin') {
-    list = list.filter(u => Boolean(u.isAdmin))
-  }
-  return list
-})
+const displayedUsers = computed(() => filterAdminUsers(admin.users.value, userTypeFilter.value))
+const paginatedUsers = computed(() => paginateSlice(displayedUsers.value, page.value, limit.value))
 
 function openTransferModal(user: AdminUserItem) {
   selectedUser.value = user
@@ -119,9 +121,9 @@ function copyText(text: string) {
             :color="userTypeFilter === pill.id ? 'primary' : 'neutral'"
             :variant="userTypeFilter === pill.id ? 'subtle' : 'ghost'"
             size="xs"
-            class="rounded-lg font-medium cursor-pointer shrink-0"
+            class="rounded-lg font-medium cursor-pointer shrink-0 min-h-11 sm:min-h-8"
             :aria-pressed="userTypeFilter === pill.id"
-            @click="userTypeFilter = pill.id"
+            @click="selectRoleFilter(pill.id)"
           >
             <span>{{ pill.label }}</span>
             <UBadge
@@ -135,15 +137,32 @@ function copyText(text: string) {
           </UButton>
         </div>
       </div>
-
-      <span class="text-xs text-muted shrink-0 self-center sm:self-auto">
-        Showing {{ displayedUsers.length }} of {{ admin.usersTotal.value }} users
-      </span>
     </div>
+
+    <!-- Error Alert -->
+    <UAlert
+      v-if="admin.usersError.value"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-alert-circle"
+      title="Couldn't load users"
+      description="Check your connection and try again."
+    >
+      <template #actions>
+        <UButton
+          color="error"
+          variant="outline"
+          size="sm"
+          label="Retry"
+          class="min-h-11 sm:min-h-9"
+          @click="admin.fetchUsers(admin.userSearch.value)"
+        />
+      </template>
+    </UAlert>
 
     <!-- Skeletons -->
     <div
-      v-if="admin.usersLoading.value"
+      v-if="admin.usersLoading.value && admin.users.value.length === 0"
       class="space-y-3"
     >
       <USkeleton
@@ -155,7 +174,7 @@ function copyText(text: string) {
 
     <!-- Empty State (No users at all / No search matches) -->
     <div
-      v-else-if="admin.users.value.length === 0"
+      v-else-if="!admin.usersLoading.value && admin.users.value.length === 0"
       class="flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-default"
     >
       <UIcon
@@ -172,7 +191,7 @@ function copyText(text: string) {
 
     <!-- Filter Empty State (Users exist, but current pill filter yields 0) -->
     <div
-      v-else-if="displayedUsers.length === 0"
+      v-else-if="!admin.usersLoading.value && displayedUsers.length === 0"
       class="flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-default"
     >
       <UIcon
@@ -190,14 +209,16 @@ function copyText(text: string) {
         variant="outline"
         size="sm"
         label="Show All Users"
-        @click="userTypeFilter = 'all'"
+        class="min-h-11 sm:min-h-9"
+        @click="selectRoleFilter('all')"
       />
     </div>
 
     <!-- Desktop Table View -->
     <div
-      v-else
-      class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40"
+      v-else-if="displayedUsers.length > 0"
+      class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.usersLoading.value }"
     >
       <table class="w-full text-left text-sm">
         <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
@@ -227,7 +248,7 @@ function copyText(text: string) {
         </thead>
         <tbody class="divide-y divide-default">
           <tr
-            v-for="user in displayedUsers"
+            v-for="user in paginatedUsers"
             :key="user.uid"
             class="hover:bg-muted/10 transition-colors"
           >
@@ -346,10 +367,11 @@ function copyText(text: string) {
     <!-- Mobile Cards View -->
     <div
       v-if="displayedUsers.length > 0"
-      class="md:hidden space-y-3"
+      class="md:hidden space-y-3 transition-opacity"
+      :class="{ 'opacity-60 pointer-events-none': admin.usersLoading.value }"
     >
       <div
-        v-for="user in displayedUsers"
+        v-for="user in paginatedUsers"
         :key="user.uid"
         class="p-4 rounded-2xl border border-default bg-elevated/40 space-y-3"
       >
@@ -463,6 +485,14 @@ function copyText(text: string) {
         </div>
       </div>
     </div>
+
+    <AdminTablePagination
+      v-model:page="page"
+      v-model:limit="limit"
+      :total="displayedUsers.length"
+      :page-size-options="[10, 20, 50]"
+      :loading="admin.usersLoading.value"
+    />
 
     <!-- User Transfer / Assignment Modal -->
     <AdminUserTransferModal
