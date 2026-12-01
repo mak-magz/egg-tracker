@@ -45,9 +45,9 @@ async function loadData() {
   }
 }
 
-watch(() => props.tenantId, () => {
-  if (props.tenantId) loadData()
-})
+watch([open, () => props.tenantId], ([isOpen, id]) => {
+  if (isOpen && id) loadData()
+}, { immediate: true })
 
 async function triggerSnapshotReset() {
   if (!props.tenantId) return

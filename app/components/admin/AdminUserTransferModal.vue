@@ -34,7 +34,7 @@ watch(() => props.user, (u) => {
   else {
     selectedTenantId.value = ''
   }
-})
+}, { immediate: true })
 
 async function onConfirm() {
   if (!props.user || !selectedTenantId.value || props.user.isAdmin) return

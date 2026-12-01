@@ -37,11 +37,10 @@ const linkedOrder = ref<OrderDetail | null>(null)
 const linkedLoading = ref(false)
 let previewSeq = 0
 
-watch(open, async (isOpen) => {
+watch([open, () => props.sale], async ([isOpen, sale]) => {
   if (!isOpen) return
   error.value = null
   linkedOrder.value = null
-  const sale = props.sale
   if (!sale || sale.orderId === null) return
   const seq = ++previewSeq
   linkedLoading.value = true
@@ -55,7 +54,7 @@ watch(open, async (isOpen) => {
   finally {
     if (seq === previewSeq) linkedLoading.value = false
   }
-})
+}, { immediate: true })
 
 const busy = computed(() => (props.sale ? props.mutations.pendingIds.value.includes(props.sale.id) : false))
 

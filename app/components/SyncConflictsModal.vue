@@ -40,7 +40,7 @@ watch(conflictsModalOpen, (isOpen) => {
     discardConfirmId.value = null
     void loadItems()
   }
-})
+}, { immediate: true })
 
 watch([failedCount, isSyncing], ([, syncingNow], [, syncingPrev]) => {
   if (conflictsModalOpen.value && ((!syncingNow && syncingPrev) || failedCount.value !== items.value.length)) {

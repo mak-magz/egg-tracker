@@ -67,8 +67,9 @@ const looseMax = computed(() => props.eggsPerTray - 1)
 function setPart(part: Part, value: number | null | undefined) {
   const v = value === undefined || value === null || Number.isNaN(value) ? null : value
   if (model.value[part] === v) return
-  model.value = { ...model.value, [part]: v }
-  const { trays, loose } = model.value
+  const next = { ...model.value, [part]: v }
+  model.value = next
+  const { trays, loose } = next
   const t = trays ?? 0
   const l = loose ?? 0
   emit('update:eggs', Number.isInteger(t) && Number.isInteger(l) && t >= 0 && l >= 0 ? toEggs(t, l, props.eggsPerTray) : null)

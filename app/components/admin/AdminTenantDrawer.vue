@@ -28,8 +28,8 @@ const editState = reactive({
   currency: 'PHP',
 })
 
-watch(() => props.tenantId, async (id) => {
-  if (!id) return
+watch([open, () => props.tenantId], async ([isOpen, id]) => {
+  if (!isOpen || !id) return
   loading.value = true
   testResult.value = null
   editing.value = false
@@ -44,7 +44,7 @@ watch(() => props.tenantId, async (id) => {
   finally {
     loading.value = false
   }
-})
+}, { immediate: true })
 
 async function runPing() {
   if (!props.tenantId) return
