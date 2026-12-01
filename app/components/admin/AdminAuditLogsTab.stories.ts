@@ -23,7 +23,7 @@ export const Default: Story = {
     )
     await userEvent.type(searchInput, 'invite')
 
-    await expect(await canvas.findByText('Showing 1 of 1 actions')).toBeInTheDocument()
+    await expect(await canvas.findByText('Showing 1–1 of 1')).toBeInTheDocument()
     await expect(canvas.getByText('invite.create')).toBeInTheDocument()
     await expect(canvas.queryByText('tenant.provision')).not.toBeInTheDocument()
   },

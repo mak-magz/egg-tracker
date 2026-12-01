@@ -20,7 +20,7 @@ export const Default: Story = {
   play: async ({ canvas }) => {
     const searchInput = await canvas.findByPlaceholderText('Search farm, tenant ID, or member...')
     await userEvent.type(searchInput, 'Sunrise')
-    await expect(await canvas.findByText('Showing 1 of 1 farms')).toBeInTheDocument()
+    await expect(await canvas.findByText('Showing 1–1 of 1')).toBeInTheDocument()
 
     const provisionBtn = canvas.getByRole('button', { name: 'Provision New Farm' })
     await userEvent.click(provisionBtn)

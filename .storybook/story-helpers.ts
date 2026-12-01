@@ -1352,7 +1352,16 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
     return structuredClone(runtime.adminMetrics)
   }
 
+  if (path === '/api/admin/tenants/options' && method === 'GET') {
+    const options = runtime.adminTenants
+      .map(t => ({ id: t.id, name: t.name }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    return { options }
+  }
+
   if (path === '/api/admin/tenants' && method === 'GET') {
+    const page = Math.max(1, Number(query.page ?? 1) || 1)
+    const limit = Math.max(1, Number(query.limit ?? 20) || 20)
     const search = String(query.search ?? '').trim().toLowerCase()
     const tier = String(query.tier ?? 'all')
     const filtered = runtime.adminTenants.filter((t) => {
@@ -1360,7 +1369,13 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
       if (search && !t.name.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search)) return false
       return true
     })
-    return { tenants: structuredClone(filtered), total: filtered.length }
+    const start = (page - 1) * limit
+    return {
+      tenants: structuredClone(filtered.slice(start, start + limit)),
+      total: filtered.length,
+      page,
+      limit,
+    }
   }
 
   if (path === '/api/admin/tenants/provision' && method === 'POST') {
@@ -1437,7 +1452,19 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
   }
 
   if (path === '/api/admin/invite-codes' && method === 'GET') {
-    return { inviteCodes: structuredClone(runtime.adminInviteCodes) }
+    const page = Math.max(1, Number(query.page ?? 1) || 1)
+    const limit = Math.max(1, Number(query.limit ?? 10) || 10)
+    const status = String(query.status ?? 'all')
+    const filtered = status === 'all'
+      ? runtime.adminInviteCodes
+      : runtime.adminInviteCodes.filter(c => c.status === status)
+    const start = (page - 1) * limit
+    return {
+      inviteCodes: structuredClone(filtered.slice(start, start + limit)),
+      total: filtered.length,
+      page,
+      limit,
+    }
   }
 
   if (path === '/api/admin/invite-codes' && method === 'POST') {
@@ -1553,13 +1580,23 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
   }
 
   if (path === '/api/admin/sync/telemetry' && method === 'GET') {
-    return { telemetry: structuredClone(runtime.adminSyncTelemetry) }
+    const page = Math.max(1, Number(query.page ?? 1) || 1)
+    const limit = Math.max(1, Number(query.limit ?? 20) || 20)
+    const start = (page - 1) * limit
+    return {
+      telemetry: structuredClone(runtime.adminSyncTelemetry.slice(start, start + limit)),
+      total: runtime.adminSyncTelemetry.length,
+      page,
+      limit,
+    }
   }
 
   const adminSyncMatch = path.match(/^\/api\/admin\/sync\/tenants\/([^/]+)\/(change-log|issues|snapshot)$/)
   if (adminSyncMatch) {
     const kind = adminSyncMatch[2]
     if (kind === 'change-log' && method === 'GET') {
+      const page = Math.max(1, Number(query.page ?? 1) || 1)
+      const limit = Math.max(1, Number(query.limit ?? 50) || 50)
       const entityType = String(query.entityType ?? 'all')
       const deviceId = String(query.deviceId ?? 'all')
       const changes = runtime.adminChangeLog.filter((c) => {
@@ -1567,10 +1604,24 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
         if (deviceId !== 'all' && c.deviceId !== deviceId) return false
         return true
       })
-      return { changes: structuredClone(changes), total: changes.length, page: 1, limit: 50 }
+      const start = (page - 1) * limit
+      return {
+        changes: structuredClone(changes.slice(start, start + limit)),
+        total: changes.length,
+        page,
+        limit,
+      }
     }
     if (kind === 'issues' && method === 'GET') {
-      return { issues: structuredClone(runtime.adminSyncIssues) }
+      const page = Math.max(1, Number(query.page ?? 1) || 1)
+      const limit = Math.max(1, Number(query.limit ?? 20) || 20)
+      const start = (page - 1) * limit
+      return {
+        issues: structuredClone(runtime.adminSyncIssues.slice(start, start + limit)),
+        total: runtime.adminSyncIssues.length,
+        page,
+        limit,
+      }
     }
     if (kind === 'snapshot' && method === 'POST') {
       return { success: true, baseVersion: 149, appliedAt: '2026-12-01T10:00:00.000Z' }
@@ -1578,6 +1629,8 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
   }
 
   if (path === '/api/admin/audit-logs' && method === 'GET') {
+    const page = Math.max(1, Number(query.page ?? 1) || 1)
+    const limit = Math.max(1, Number(query.limit ?? 50) || 50)
     const q = String(query.query ?? '').trim().toLowerCase()
     const logs = runtime.adminAuditLogs.filter((l) => {
       if (!q) return true
@@ -1586,7 +1639,13 @@ export async function storybookFetch(request: unknown, opts?: Record<string, unk
         || l.targetId.toLowerCase().includes(q)
         || l.summary.toLowerCase().includes(q)
     })
-    return { logs: structuredClone(logs), total: logs.length, page: 1, limit: 50 }
+    const start = (page - 1) * limit
+    return {
+      logs: structuredClone(logs.slice(start, start + limit)),
+      total: logs.length,
+      page,
+      limit,
+    }
   }
 
   throw new Error(`Unhandled Storybook mock endpoint: ${method} ${path}`)

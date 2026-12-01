@@ -81,6 +81,7 @@ function makeAdminEvent(opts: {
   email?: string
   body?: Record<string, unknown>
   params?: Record<string, string>
+  query?: Record<string, string>
 }): H3Event {
   const email = opts.email ?? 'admin@tamago.farm'
   return {
@@ -99,6 +100,7 @@ function makeAdminEvent(opts: {
       tamagoAdmin: Promise.resolve({ userId: 'admin-1', email, emailVerified: true }),
     },
     _body: opts.body,
+    _query: opts.query,
   } as unknown as H3Event
 }
 
@@ -108,6 +110,7 @@ vi.mock('h3', async () => {
     ...actual,
     readBody: vi.fn(async (event: any) => event?._body ?? {}),
     getRouterParam: vi.fn((event: any, key: string) => event?.context?.params?.[key]),
+    getQuery: vi.fn((event: any) => event?._query ?? {}),
   }
 })
 
@@ -153,7 +156,8 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
     expect(created.status).toBe('active')
     expect(created.expiresAt).toBeTruthy()
 
-    const listed = await listInviteCodes()
+    const { inviteCodes: listed, total } = await listInviteCodes()
+    expect(total).toBe(1)
     expect(listed).toHaveLength(1)
     expect(listed[0]!.id).toBe(created.id)
 
@@ -161,7 +165,7 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
     const verified = await verifyInviteCode(` ${created.code.toLowerCase()} `, 'farmer@example.com')
     expect(verified).toEqual({ valid: true, expiresAt: created.expiresAt })
 
-    const stillActive = await listInviteCodes()
+    const { inviteCodes: stillActive } = await listInviteCodes()
     expect(stillActive[0]!.status).toBe('active')
 
     // Wrong email is rejected
@@ -302,7 +306,7 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
     }))).rejects.toMatchObject({ statusCode: 503 })
     expect(failSpy).toHaveBeenCalledOnce()
 
-    const afterFail = await listInviteCodes()
+    const { inviteCodes: afterFail } = await listInviteCodes()
     expect(afterFail[0]!.status).toBe('active')
     expect(afterFail[0]!.redeemedByTenantId).toBeNull()
 
@@ -365,7 +369,7 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
       },
     })
 
-    const afterSuccess = await listInviteCodes()
+    const { inviteCodes: afterSuccess } = await listInviteCodes()
     expect(afterSuccess[0]!.status).toBe('redeemed')
     expect(afterSuccess[0]!.redeemedByTenantId).toBe('tenant-123')
     expect(afterSuccess[0]!.redeemedByTenantName).toBe('Sunny Farm')
@@ -413,6 +417,9 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
 
     const listRes = await adminListInvitesHandler(makeAdminEvent({ method: 'GET' }))
     expect(listRes.inviteCodes).toHaveLength(1)
+    expect(listRes.total).toBe(1)
+    expect(listRes.page).toBe(1)
+    expect(listRes.limit).toBe(10)
     expect(listRes.inviteCodes[0]!.id).toBe(createRes.inviteCode.id)
 
     await expect(adminRevokeInviteHandler(makeAdminEvent({
@@ -428,5 +435,66 @@ describe('Invite Codes Repository, Account Upgrade & Admin API', () => {
       params: { id: createRes.inviteCode.id },
     }))
     expect(revokeRes).toEqual({ success: true })
+  })
+
+  it('paginates invite codes by status with deterministic ordering and Zod query validation', async () => {
+    const db = getControlDb()
+    const baseTs = '2026-06-01T00:00:00.000Z'
+    const rows = [
+      { id: 'inv-b', code: 'TMG-BBBB-0001', status: 'active' as const, createdAt: baseTs },
+      { id: 'inv-a', code: 'TMG-AAAA-0001', status: 'active' as const, createdAt: baseTs },
+      { id: 'inv-c', code: 'TMG-CCCC-0001', status: 'active' as const, createdAt: '2026-06-02T00:00:00.000Z' },
+      { id: 'inv-d', code: 'TMG-DDDD-0001', status: 'revoked' as const, createdAt: '2026-06-03T00:00:00.000Z' },
+      { id: 'inv-e', code: 'TMG-EEEE-0001', status: 'redeemed' as const, createdAt: '2026-06-04T00:00:00.000Z' },
+    ]
+    for (const r of rows) {
+      await db.insert(controlSchema.inviteCodes).values({
+        id: r.id,
+        code: r.code,
+        email: null,
+        note: null,
+        status: r.status,
+        redeemedByTenantId: null,
+        redeemedByUserId: null,
+        redeemedAt: null,
+        expiresAt: null,
+        createdByEmail: 'admin@tamago.farm',
+        createdAt: r.createdAt,
+        updatedAt: r.createdAt,
+      })
+    }
+
+    // All statuses: page 1 limit 2 -> inv-e, inv-d
+    const page1 = await listInviteCodes({ page: 1, limit: 2, status: 'all' })
+    expect(page1.total).toBe(5)
+    expect(page1.page).toBe(1)
+    expect(page1.limit).toBe(2)
+    expect(page1.inviteCodes.map(c => c.id)).toEqual(['inv-e', 'inv-d'])
+
+    // Active only: createdAt DESC, id ASC tie-breaker (inv-c, then inv-a before inv-b)
+    const activePage1 = await adminListInvitesHandler(makeAdminEvent({
+      method: 'GET',
+      query: { page: '1', limit: '2', status: 'active' },
+    }))
+    expect(activePage1.total).toBe(3)
+    expect(activePage1.inviteCodes.map(c => c.id)).toEqual(['inv-c', 'inv-a'])
+
+    const activePage2 = await adminListInvitesHandler(makeAdminEvent({
+      method: 'GET',
+      query: { page: '2', limit: '2', status: 'active' },
+    }))
+    expect(activePage2.total).toBe(3)
+    expect(activePage2.inviteCodes.map(c => c.id)).toEqual(['inv-b'])
+
+    // Invalid status or limit > 100 throws 400 validation_failed
+    await expect(adminListInvitesHandler(makeAdminEvent({
+      method: 'GET',
+      query: { status: 'bogus' },
+    }))).rejects.toMatchObject({ statusCode: 400, data: { code: 'validation_failed' } })
+
+    await expect(adminListInvitesHandler(makeAdminEvent({
+      method: 'GET',
+      query: { limit: '101' },
+    }))).rejects.toMatchObject({ statusCode: 400, data: { code: 'validation_failed' } })
   })
 })

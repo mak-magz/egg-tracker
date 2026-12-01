@@ -265,14 +265,34 @@ describe('Admin Tenant Secrets Sanitization', () => {
   })
 
   it('sanitizes secret dbAuthToken in listAdminTenants', async () => {
+    vi.spyOn(tursoDb, 'ensureControlDbBootstrapped').mockResolvedValue(undefined)
     vi.spyOn(tursoDb, 'getControlDb').mockReturnValue({
-      select: () => ({
-        from: () => Promise.resolve([mockTenant]),
+      select: (fields?: any) => ({
+        from: (table: any) => {
+          if (table === controlSchema.memberships) {
+            return {
+              where: () => ({
+                groupBy: () => Promise.resolve([]),
+              }),
+            }
+          }
+          if (fields && 'total' in fields) {
+            return Promise.resolve([{ total: 1 }])
+          }
+          return {
+            orderBy: () => ({
+              limit: () => ({
+                offset: () => Promise.resolve([mockTenant]),
+              }),
+            }),
+          }
+        },
       }),
     } as any)
 
     const res = await listAdminTenants()
     expect(res.tenants.length).toBe(1)
+    expect(res.total).toBe(1)
     const t = res.tenants[0]
     expect(t.hasToken).toBe(true)
     expect((t as any).dbAuthToken).toBeUndefined()
