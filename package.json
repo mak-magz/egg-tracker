@@ -22,7 +22,9 @@
     "db:push:tenant": "drizzle-kit push --config=drizzle.tenant.config.ts",
     "provision": "bun --env-file=.env server/cli/provision.ts",
     "emulator": "firebase emulators:start",
-    "check:build": "node scripts/check-build-secrets.mjs"
+    "check:build": "node scripts/check-build-secrets.mjs",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "dependencies": {
     "@iconify-json/lucide": "^1.2.140",
@@ -44,10 +46,14 @@
   },
   "devDependencies": {
     "@nuxt/eslint": "^1.17.0",
+    "@nuxtjs/storybook": "^10.0.4",
     "@playwright/test": "1.63.0",
+    "@storybook/addon-docs": "^10.6.9",
+    "@storybook/addon-mcp": "^10.6.9",
     "@types/node": "^24.19.1",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10.12.0",
+    "storybook": "^10.6.9",
     "typescript": "~6.0.3",
     "vitest": "^5.0.3",
     "vue-tsc": "^3.3.12"

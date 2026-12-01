@@ -92,6 +92,7 @@ export default defineNuxtConfig({
     'nuxt-vuefire',
     '@nuxt/eslint',
     '@vite-pwa/nuxt',
+    '@nuxtjs/storybook',
   ],
 
   ssr: true,
@@ -184,6 +185,12 @@ export default defineNuxtConfig({
     // because `bun run typecheck` does it.
     strict: true,
     typeCheck: false,
+    tsConfig: {
+      include: ['../.storybook/preview.ts', '../.storybook/story-helpers.ts'],
+    },
+    nodeTsConfig: {
+      include: ['../.storybook/main.ts', '../.storybook/docgen-preset.ts', '../.storybook/types.d.ts'],
+    },
   },
 
   eslint: {
@@ -247,6 +254,11 @@ export default defineNuxtConfig({
       navigateFallbackDenylist: [/^\/admin/, /^\/api/],
       globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2,wasm}'],
     },
+  },
+
+  storybook: {
+    // Only auto-start Storybook inside `nuxt dev` when opted in; standalone `bun run storybook` runs directly.
+    enabled: process.env.NUXT_STORYBOOK === 'true',
   },
 
   vuefire: {
