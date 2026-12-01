@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto'
-import { and, desc, eq, gt, isNull, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, isNull, or } from 'drizzle-orm'
 import type { AdminInviteCodeItem } from '../../shared/types/api'
 import { ensureControlDbBootstrapped, getControlDb } from '../db/turso'
 import * as controlSchema from '../db/schema/control'
@@ -136,18 +136,43 @@ export async function createInviteCode(input: CreateInviteCodeInput): Promise<Ad
   return toAdminInviteCodeItem(inserted, null)
 }
 
-export async function listInviteCodes(): Promise<AdminInviteCodeItem[]> {
+export async function listInviteCodes(options?: {
+  page?: number
+  limit?: number
+  status?: 'all' | 'active' | 'redeemed' | 'revoked'
+}): Promise<{ inviteCodes: AdminInviteCodeItem[], total: number, page: number, limit: number }> {
   const db = await controlDb()
-  const rows = await db
+  const page = Math.max(1, Math.floor(options?.page || 1))
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit || 10)))
+  const offset = (page - 1) * limit
+  const status = options?.status && options.status !== 'all' ? options.status : undefined
+  const wherePredicate = status ? eq(controlSchema.inviteCodes.status, status) : undefined
+
+  const rowsQuery = db
     .select({
       invite: controlSchema.inviteCodes,
       tenantName: controlSchema.tenants.name,
     })
     .from(controlSchema.inviteCodes)
     .leftJoin(controlSchema.tenants, eq(controlSchema.inviteCodes.redeemedByTenantId, controlSchema.tenants.id))
-    .orderBy(desc(controlSchema.inviteCodes.createdAt))
 
-  return rows.map(r => toAdminInviteCodeItem(r.invite, r.tenantName ?? null))
+  const rows = await (wherePredicate ? rowsQuery.where(wherePredicate) : rowsQuery)
+    .orderBy(desc(controlSchema.inviteCodes.createdAt), asc(controlSchema.inviteCodes.id))
+    .limit(limit)
+    .offset(offset)
+
+  const countQuery = db
+    .select({ total: count() })
+    .from(controlSchema.inviteCodes)
+  const [countRow] = await (wherePredicate ? countQuery.where(wherePredicate) : countQuery)
+  const total = Number(countRow?.total ?? 0)
+
+  return {
+    inviteCodes: rows.map(r => toAdminInviteCodeItem(r.invite, r.tenantName ?? null)),
+    total,
+    page,
+    limit,
+  }
 }
 
 export async function revokeInviteCode(id: string, operatorEmail: string): Promise<{ success: true }> {

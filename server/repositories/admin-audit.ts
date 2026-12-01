@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { desc, like, or } from 'drizzle-orm'
+import { asc, count, desc, like, or } from 'drizzle-orm'
 import { ensureControlDbBootstrapped, getControlDb } from '../db/turso'
 import * as controlSchema from '../db/schema/control'
 
@@ -46,38 +46,30 @@ export async function recordAdminAuditLog(entry: RecordAdminAuditEntry): Promise
 export async function listAdminAuditLogs(options?: { page?: number, limit?: number, query?: string }) {
   await ensureControlDbBootstrapped()
   const controlDb = getControlDb()
-  const page = Math.max(1, options?.page || 1)
-  const limit = Math.min(100, Math.max(1, options?.limit || 50))
+  const page = Math.max(1, Math.floor(options?.page || 1))
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit || 50)))
   const offset = (page - 1) * limit
   const query = options?.query?.trim()
 
-  const baseQuery = controlDb.select().from(controlSchema.adminAuditLogs)
-
-  let rows
-  if (query) {
-    const pattern = `%${query}%`
-    rows = await baseQuery
-      .where(
-        or(
-          like(controlSchema.adminAuditLogs.operatorEmail, pattern),
-          like(controlSchema.adminAuditLogs.actionType, pattern),
-          like(controlSchema.adminAuditLogs.targetId, pattern),
-          like(controlSchema.adminAuditLogs.summary, pattern),
-        ),
+  const pattern = query ? `%${query}%` : undefined
+  const wherePredicate = pattern
+    ? or(
+        like(controlSchema.adminAuditLogs.operatorEmail, pattern),
+        like(controlSchema.adminAuditLogs.actionType, pattern),
+        like(controlSchema.adminAuditLogs.targetId, pattern),
+        like(controlSchema.adminAuditLogs.summary, pattern),
       )
-      .orderBy(desc(controlSchema.adminAuditLogs.createdAt))
-      .limit(limit)
-      .offset(offset)
-  }
-  else {
-    rows = await baseQuery
-      .orderBy(desc(controlSchema.adminAuditLogs.createdAt))
-      .limit(limit)
-      .offset(offset)
-  }
+    : undefined
 
-  const all = await controlDb.select({ id: controlSchema.adminAuditLogs.id }).from(controlSchema.adminAuditLogs)
-  const total = all.length
+  const rowsQuery = controlDb.select().from(controlSchema.adminAuditLogs)
+  const rows = await (wherePredicate ? rowsQuery.where(wherePredicate) : rowsQuery)
+    .orderBy(desc(controlSchema.adminAuditLogs.createdAt), asc(controlSchema.adminAuditLogs.id))
+    .limit(limit)
+    .offset(offset)
+
+  const countQuery = controlDb.select({ total: count() }).from(controlSchema.adminAuditLogs)
+  const [countRow] = await (wherePredicate ? countQuery.where(wherePredicate) : countQuery)
+  const total = Number(countRow?.total ?? 0)
 
   return {
     logs: rows.map(r => ({

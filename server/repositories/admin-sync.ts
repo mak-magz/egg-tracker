@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { asc, count, desc, eq } from 'drizzle-orm'
 import { getControlDb, getTenantLibsqlClient } from '../db/turso'
 import * as controlSchema from '../db/schema/control'
 import { recordAdminAuditLog } from './admin-audit'
@@ -26,11 +26,27 @@ function scrubPii(obj: unknown): unknown {
   return obj
 }
 
-export async function getFleetSyncTelemetry(): Promise<{ telemetry: AdminSyncTelemetryItem[] }> {
+export async function getFleetSyncTelemetry(
+  options?: { page?: number, limit?: number },
+): Promise<{ telemetry: AdminSyncTelemetryItem[], total: number, page: number, limit: number }> {
   const controlDb = getControlDb()
-  const tenants = await controlDb.select().from(controlSchema.tenants)
+  const page = Math.max(1, Math.floor(options?.page || 1))
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit || 20)))
+  const offset = (page - 1) * limit
 
-  const telemetry = await mapWithConcurrency(tenants, 5, async (t): Promise<AdminSyncTelemetryItem> => {
+  const pageTenants = await controlDb
+    .select()
+    .from(controlSchema.tenants)
+    .orderBy(desc(controlSchema.tenants.createdAt), asc(controlSchema.tenants.id))
+    .limit(limit)
+    .offset(offset)
+
+  const [countRow] = await controlDb
+    .select({ total: count() })
+    .from(controlSchema.tenants)
+  const total = Number(countRow?.total ?? 0)
+
+  const telemetry = await mapWithConcurrency(pageTenants, 5, async (t): Promise<AdminSyncTelemetryItem> => {
     try {
       const client = getTenantLibsqlClient(t.dbUrl, t.dbAuthToken || undefined)
 
@@ -107,7 +123,7 @@ export async function getFleetSyncTelemetry(): Promise<{ telemetry: AdminSyncTel
     }
   })
 
-  return { telemetry }
+  return { telemetry, total, page, limit }
 }
 
 export async function getTenantChangeLog(
@@ -178,7 +194,10 @@ export async function getTenantChangeLog(
   return { changes, total, page, limit }
 }
 
-export async function getTenantSyncIssues(tenantId: string): Promise<{ issues: AdminSyncIssueItem[] }> {
+export async function getTenantSyncIssues(
+  tenantId: string,
+  options?: { page?: number, limit?: number },
+): Promise<{ issues: AdminSyncIssueItem[], total: number, page: number, limit: number }> {
   const controlDb = getControlDb()
   const [tenant] = await controlDb
     .select()
@@ -187,12 +206,20 @@ export async function getTenantSyncIssues(tenantId: string): Promise<{ issues: A
 
   if (!tenant) throw apiError(404, 'not_found')
 
+  const page = Math.max(1, Math.floor(options?.page || 1))
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit || 20)))
+  const offset = (page - 1) * limit
+
   const client = getTenantLibsqlClient(tenant.dbUrl, tenant.dbAuthToken || undefined)
 
   try {
-    const res = await client.execute(
-      'SELECT id, mutation_id, device_id, mutation_type, entity_ref, error_code, reason, error_message, occurred_at, rejected_at, resolved_at FROM sync_rejections WHERE resolved_at IS NULL ORDER BY rejected_at DESC LIMIT 50',
-    )
+    const res = await client.execute({
+      sql: 'SELECT id, mutation_id, device_id, mutation_type, entity_ref, error_code, reason, error_message, occurred_at, rejected_at, resolved_at FROM sync_rejections WHERE resolved_at IS NULL ORDER BY rejected_at DESC, id ASC LIMIT ? OFFSET ?',
+      args: [limit, offset],
+    })
+    const countRes = await client.execute('SELECT COUNT(*) as c FROM sync_rejections WHERE resolved_at IS NULL')
+    const total = Number(countRes.rows[0]?.c ?? 0)
+
     const issues: AdminSyncIssueItem[] = res.rows.map(r => ({
       id: String(r.id),
       mutationId: String(r.mutation_id),
@@ -212,10 +239,10 @@ export async function getTenantSyncIssues(tenantId: string): Promise<{ issues: A
         reason: r.reason ? String(r.reason) : null,
       },
     }))
-    return { issues }
+    return { issues, total, page, limit }
   }
   catch {
-    return { issues: [] }
+    return { issues: [], total: 0, page, limit }
   }
 }
 

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, like, or } from 'drizzle-orm'
 import { ensureControlDbBootstrapped, getControlDb, getTenantDrizzleDb } from '../db/turso'
 import * as controlSchema from '../db/schema/control'
 import * as tenantSchema from '../db/schema/tenant'
@@ -7,29 +7,64 @@ import { recordAdminAuditLog } from './admin-audit'
 import { apiError } from '../utils/errors'
 import { getFirebaseAdminAuth } from '../utils/auth'
 
-export async function listAdminTenants(filter?: { search?: string, tier?: string }) {
+export async function listAdminTenants(options?: {
+  page?: number
+  limit?: number
+  search?: string
+  tier?: 'all' | 'free' | 'premium'
+}) {
   await ensureControlDbBootstrapped()
   const controlDb = getControlDb()
-  const rawTenants = await controlDb.select().from(controlSchema.tenants)
-  const rawMemberships = await controlDb.select().from(controlSchema.memberships)
+  const page = Math.max(1, Math.floor(options?.page || 1))
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit || 20)))
+  const offset = (page - 1) * limit
 
+  const conditions = []
+  if (options?.tier && options.tier !== 'all') {
+    conditions.push(eq(controlSchema.tenants.tier, options.tier))
+  }
+
+  const search = options?.search?.trim()
+  if (search) {
+    const pattern = `%${search}%`
+    conditions.push(
+      or(
+        like(controlSchema.tenants.name, pattern),
+        like(controlSchema.tenants.id, pattern),
+      ),
+    )
+  }
+
+  const wherePredicate = conditions.length > 0 ? and(...conditions) : undefined
+
+  const tenantsQuery = controlDb.select().from(controlSchema.tenants)
+  const rawTenants = await (wherePredicate ? tenantsQuery.where(wherePredicate) : tenantsQuery)
+    .orderBy(desc(controlSchema.tenants.createdAt), asc(controlSchema.tenants.id))
+    .limit(limit)
+    .offset(offset)
+
+  const countQuery = controlDb.select({ total: count() }).from(controlSchema.tenants)
+  const [countRow] = await (wherePredicate ? countQuery.where(wherePredicate) : countQuery)
+  const total = Number(countRow?.total ?? 0)
+
+  const tenantIds = rawTenants.map(t => t.id)
   const memberCountMap = new Map<string, number>()
-  for (const m of rawMemberships) {
-    memberCountMap.set(m.tenantId, (memberCountMap.get(m.tenantId) || 0) + 1)
+  if (tenantIds.length > 0) {
+    const rawMemberships = await controlDb
+      .select({
+        tenantId: controlSchema.memberships.tenantId,
+        memberCount: count(),
+      })
+      .from(controlSchema.memberships)
+      .where(inArray(controlSchema.memberships.tenantId, tenantIds))
+      .groupBy(controlSchema.memberships.tenantId)
+
+    for (const m of rawMemberships) {
+      memberCountMap.set(m.tenantId, Number(m.memberCount ?? 0))
+    }
   }
 
-  let filtered = rawTenants
-
-  if (filter?.tier && filter.tier !== 'all') {
-    filtered = filtered.filter(t => t.tier === filter.tier)
-  }
-
-  if (filter?.search) {
-    const q = filter.search.toLowerCase().trim()
-    filtered = filtered.filter(t => t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
-  }
-
-  const tenants = filtered.map(t => ({
+  const tenants = rawTenants.map(t => ({
     id: t.id,
     name: t.name,
     tier: t.tier as 'free' | 'premium',
@@ -44,7 +79,21 @@ export async function listAdminTenants(filter?: { search?: string, tier?: string
     updatedAt: t.updatedAt,
   }))
 
-  return { tenants, total: tenants.length }
+  return { tenants, total, page, limit }
+}
+
+export async function listAdminTenantOptions(): Promise<{ options: Array<{ id: string, name: string }> }> {
+  await ensureControlDbBootstrapped()
+  const controlDb = getControlDb()
+  const rows = await controlDb
+    .select({
+      id: controlSchema.tenants.id,
+      name: controlSchema.tenants.name,
+    })
+    .from(controlSchema.tenants)
+    .orderBy(asc(controlSchema.tenants.name), asc(controlSchema.tenants.id))
+
+  return { options: rows }
 }
 
 export async function getAdminTenantDetails(tenantId: string) {
