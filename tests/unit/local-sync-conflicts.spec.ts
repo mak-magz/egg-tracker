@@ -189,11 +189,11 @@ describe('Local Worker Sync Helpers & SyncEngine', () => {
     }
   })
 
-  it('migrates local schema cleanly via PRAGMA user_version to v3', async () => {
+  it('migrates local schema cleanly via PRAGMA user_version to latest', async () => {
     const version = await migrateLocalSchema(driver)
     expect(version).toBe(LOCAL_SCHEMA_USER_VERSION)
     const rows = await driver.query<{ user_version: number }>('PRAGMA user_version;')
-    expect(Number(rows[0]?.user_version)).toBe(3)
+    expect(Number(rows[0]?.user_version)).toBe(LOCAL_SCHEMA_USER_VERSION)
   })
 
   it('reports hasData = false on pristine default DB and true when data/outbox exists', async () => {

@@ -10,7 +10,7 @@ import {
   type OutboxErrorRule,
 } from '#shared/constants/sync-errors'
 
-export const LOCAL_SCHEMA_USER_VERSION = 3
+export const LOCAL_SCHEMA_USER_VERSION = 4
 
 export interface LocalSqlDriver {
   exec: (sql: string, bind?: any[]) => Promise<void> | void
@@ -22,6 +22,11 @@ export interface AtomicSqlDriver {
 }
 
 let defaultAtomicQueue: Promise<unknown> = Promise.resolve()
+let activeAtomicTxDepth = 0
+
+export function isAtomicMutationActive(): boolean {
+  return activeAtomicTxDepth > 0
+}
 
 /**
  * Serializes mutations and wraps both the domain write and outbox insert in a single SQLite
@@ -35,6 +40,7 @@ export async function runSerializedAtomicMutation<T>(
 ): Promise<T> {
   const run = async (): Promise<T> => {
     await driver.exec('BEGIN IMMEDIATE;')
+    activeAtomicTxDepth++
     try {
       const result = await fn()
       await driver.exec('COMMIT;')
@@ -48,6 +54,9 @@ export async function runSerializedAtomicMutation<T>(
         // Ignore rollback errors if SQLite already aborted the transaction
       }
       throw err
+    }
+    finally {
+      activeAtomicTxDepth--
     }
   }
 
@@ -119,15 +128,28 @@ export async function migrateLocalSchema(driver: LocalSqlDriver): Promise<number
       mutation_id TEXT NOT NULL,
       device_id TEXT NOT NULL,
       mutation_type TEXT NOT NULL,
-      entity_ref TEXT,
-      error_code TEXT NOT NULL,
-      reason TEXT NOT NULL,
+      entity_ref TEXT NOT NULL DEFAULT '',
+      error_code TEXT NOT NULL DEFAULT '',
+      reason TEXT,
+      error_message TEXT NOT NULL DEFAULT '',
+      occurred_at TEXT NOT NULL DEFAULT '',
       rejected_at TEXT NOT NULL,
       resolved_at TEXT
     );`)
     await driver.exec('CREATE INDEX IF NOT EXISTS sync_rejections_unresolved_idx ON sync_rejections (resolved_at, rejected_at);')
+    await driver.exec('CREATE INDEX IF NOT EXISTS sync_rejections_mutation_idx ON sync_rejections (mutation_id);')
     await driver.exec('CREATE INDEX IF NOT EXISTS outbox_status_idx ON outbox_mutations (status, created_at);')
     currentVersion = 3
+  }
+
+  if (currentVersion < 4) {
+    await runSafeAlter(driver, `ALTER TABLE sync_rejections ADD COLUMN entity_ref TEXT NOT NULL DEFAULT '';`)
+    await runSafeAlter(driver, `ALTER TABLE sync_rejections ADD COLUMN error_code TEXT NOT NULL DEFAULT '';`)
+    await runSafeAlter(driver, 'ALTER TABLE sync_rejections ADD COLUMN reason TEXT;')
+    await runSafeAlter(driver, `ALTER TABLE sync_rejections ADD COLUMN error_message TEXT NOT NULL DEFAULT '';`)
+    await runSafeAlter(driver, `ALTER TABLE sync_rejections ADD COLUMN occurred_at TEXT NOT NULL DEFAULT '';`)
+    await driver.exec('CREATE INDEX IF NOT EXISTS sync_rejections_mutation_idx ON sync_rejections (mutation_id);')
+    currentVersion = 4
   }
 
   // Idempotently ensure owner_uid exists even on DBs that already migrated to user_version = 3

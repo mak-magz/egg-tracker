@@ -53,6 +53,7 @@ import type { ApiErrorData, DiscardMutationResult } from '#shared/types/api'
 import {
   applyRemoteChangesOps,
   formatFailedMutation,
+  isAtomicMutationActive,
   migrateLocalSchema,
   runSerializedAtomicMutation,
   summarizeLocalData,
@@ -296,9 +297,11 @@ const TABLE_DEFINITIONS: string[] = [
     mutation_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
     mutation_type TEXT NOT NULL,
-    entity_ref TEXT,
-    error_code TEXT NOT NULL,
-    reason TEXT NOT NULL,
+    entity_ref TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT '',
+    reason TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL DEFAULT '',
     rejected_at TEXT NOT NULL,
     resolved_at TEXT
   );`,
@@ -323,6 +326,7 @@ const TABLE_DEFINITIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS sale_lines_size_idx ON sale_lines (size_id);`,
   `CREATE INDEX IF NOT EXISTS outbox_status_idx ON outbox_mutations (status, created_at);`,
   `CREATE INDEX IF NOT EXISTS sync_rejections_unresolved_idx ON sync_rejections (resolved_at, rejected_at);`,
+  `CREATE INDEX IF NOT EXISTS sync_rejections_mutation_idx ON sync_rejections (mutation_id);`,
   `CREATE INDEX IF NOT EXISTS change_log_version_idx ON change_log (version);`,
 ]
 
@@ -504,7 +508,9 @@ async function initDatabase(): Promise<void> {
     { schema },
   )
 
-  const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
+  const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta, {
+    isInTransaction: isAtomicMutationActive,
+  })
   tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
 }
 
@@ -982,7 +988,9 @@ async function importFullSnapshot(
       deviceId,
       onboardingCompleted: true,
     }
-    const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
+    const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta, {
+      isInTransaction: isAtomicMutationActive,
+    })
     tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
 
     for (const lc of snapshot.localCounters || snapshot.local_counters || []) {
@@ -1286,7 +1294,9 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
           deviceId: preservedDeviceId,
           onboardingCompleted: false,
         }
-        const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta)
+        const tenantClient = createDrizzleBackedClient(drizzleDb, () => tenantMeta, {
+          isInTransaction: isAtomicMutationActive,
+        })
         tenantDb = createTenantDbFromClient(tenantClient as any, 'local-farm')
         respond({ id, ok: true, data: { success: true } })
         return
