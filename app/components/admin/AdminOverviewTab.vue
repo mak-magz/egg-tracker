@@ -2,7 +2,7 @@
 const admin = useAdmin()
 
 onMounted(() => {
-  admin.fetchMetrics()
+  void admin.fetchMetrics().catch(() => {})
 })
 
 const tursoStatusColor = computed(() => {
@@ -54,7 +54,7 @@ const activeDatabasesPct = computed(() => {
         label="Refresh Metrics"
         :loading="admin.metricsLoading.value"
         class="min-h-11 sm:min-h-9"
-        @click="admin.fetchMetrics()"
+        @click="void admin.fetchMetrics().catch(() => {})"
       />
     </div>
 
