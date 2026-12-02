@@ -4,6 +4,11 @@ role: Software Architect
 description: Software Architect for the Egg Farm Tracker. Takes a PM-approved feature doc (and §2.5 UX design) and writes the technical design (Drizzle schemas, OPFS local worker & sync impact, Nitro API contracts, frontend structure, ordered [BE]/[FE] task list) into §3. Also owns architecture decisions and keeping docs/egg-farm-app-architecture-spec.md current. Use after the PM/UX and before dev work, or for any cross-cutting technical decision.
 model: inherit
 effort: high
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - send_message
 skills:
   - skills/drizzle-turso-multitenancy
   - skills/firebase-auth-nitro

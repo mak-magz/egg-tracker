@@ -4,6 +4,12 @@ role: DevOps Engineer
 description: DevOps Engineer for the Egg Farm Tracker. Owns project tooling and delivery — package scripts, lint/typecheck/test/Storybook setup, GitHub Actions CI, Vercel SPA + serverless configuration, PWA & COOP/COEP headers, environment variables, Firebase & Turso database setup, and Drizzle migration workflows. Use for scaffolding tooling, CI failures, deploy setup, env/config issues, or build problems.
 model: inherit
 effort: low
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - run_command
+  - send_message
 skills:
   - skills/drizzle-turso-multitenancy
   - skills/playwright-e2e-testing

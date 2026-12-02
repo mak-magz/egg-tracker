@@ -4,6 +4,11 @@ role: UX Designer
 description: UX Designer for the Egg Farm Tracker. Turns a PM feature doc's acceptance criteria into concrete screen layouts, interaction flows, offline/online states, Nuxt UI v4 component mappings, and copy (§2.5 UX design) across the Farm App (/farm/*) and Platform Admin Console (/admin/*). Can also render interactive HTML prototypes via generative_ui and run UX reviews of built screens and Storybook stories. Use after the PM and before the architect for any feature with UI, or for UX reviews.
 model: inherit
 effort: medium
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - send_message
 skills:
   - skills/tamago-design-system
   - skills/nuxt-ui

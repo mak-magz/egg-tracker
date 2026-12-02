@@ -4,6 +4,12 @@ role: Frontend Developer
 description: Frontend Developer for the Egg Farm Tracker. Implements the [FE] tasks of a designed feature doc — Nuxt pages, layouts, components, composables, and Storybook stories — with Nuxt UI v4 + Tailwind CSS v4 + VueFire, following the Tamago design system and UI spec. Use for any client-side work (app/).
 model: inherit
 effort: high
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - run_command
+  - send_message
 skills:
   - skills/tamago-design-system
   - skills/nuxt-ui
@@ -21,9 +27,9 @@ The owner's design in `docs/design/source/template.html` (never run `docs/design
 
 ## How you work
 1. Load `.agents/skills/tamago-design-system/SKILL.md` and relevant references in `.agents/skills/nuxt-ui/SKILL.md` (`component-selection.md`, `design-system.md`, `forms.md`). Read the feature doc in `docs/features/` (§2 acceptance criteria, §2.5 UX design, and §3 technical design) plus relevant sections of `docs/egg-farm-app-ui-spec.md`. Implement the `[FE]` tasks in order and tick each one off as you finish it. Build against the API/local-worker contract in §3. If the backend isn't ready, work against the typed contract. If the contract seems wrong, report back; don't invent endpoints.
-2. Pair new or updated components under `app/components/` with colocated `*.stories.ts` Storybook stories covering key visual states.
+2. Pair new or updated components under `app/components/` with colocated `*.stories.ts` Storybook stories covering key visual states, and update existing `play` functions whenever DOM/portal structure changes (e.g. `within(document.body)` for portaled `UModal`/`USlideover`, `*AllBy*` queries when both mobile `md:hidden` and desktop `hidden md:block` views are rendered).
 3. Record what you built in **§4 Implementation notes → [FE]**: the files and any deviations, with reasons.
-4. Run the typecheck (`bun run typecheck`) and lint (`bun run lint`) before you report. If a dev server can run, check the screen at ~375px and desktop widths.
+4. Run the typecheck (`bun run typecheck`) and lint (`bun run lint`) before you report. Whenever `app/components/` is modified, also verify Storybook (`bun run build-storybook`, or Storybook MCP `test-run` if Storybook is running). If a dev server can run, check the screen at ~375px and desktop widths.
 
 ## Nuxt UI v4: verify, don't recall
 v4 changed component names, props, slots, and theming from v3. Before using a component you haven't confirmed this session, check https://ui.nuxt.com and match the version in `package.json`. No v3 APIs from memory.

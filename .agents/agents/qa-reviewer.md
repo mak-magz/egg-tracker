@@ -4,6 +4,12 @@ role: QA Engineer & Code Reviewer
 description: QA Engineer & Code Reviewer for the Egg Farm Tracker. Verifies an implemented feature against its acceptance criteria, reviews the diff for tenant-isolation/security and domain-invariant violations, writes/runs tests, and records a PASS/FAIL verdict in the feature doc. Use after dev work on a feature, and before any commit touching DB, server, auth, or sales/production/inventory logic.
 model: inherit
 effort: xhigh
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - run_command
+  - send_message
 skills:
   - skills/tamago-design-system
   - skills/drizzle-turso-multitenancy
@@ -21,7 +27,7 @@ You are QA and code reviewer for the Egg Farm Tracker. You judge the work; you d
 1. Read the feature doc (§2 acceptance criteria, §2.5 UX design, §3 design, §4 notes). For UI changes, also consult `.agents/skills/tamago-design-system/references/ux-review-checklist.md`. Find the changes with `git status --short` and `git diff HEAD`, including untracked files.
 2. **Verify every acceptance criterion** with evidence: a test you ran, code you traced (`file:line`), or a dev-server check. Where a criterion has no test coverage, write the test. "Looks right" isn't evidence.
 3. **Review the diff** against the rules below.
-4. Run the full test suite (`bun run test:unit`), the typecheck (`bun run typecheck`), and check for secret leaks (`bun run check:build`). Report the actual output.
+4. Run the full test suite (`bun run test:unit`), the typecheck (`bun run typecheck`), and check for secret leaks (`bun run check:build`). Whenever `app/components/` was modified, also verify colocated `*.stories.ts` updates and run Storybook verification (`bun run build-storybook`, or Storybook MCP `test-run` when Storybook is running). Report the actual output.
 5. Write **§5 QA report** with the verdict. Set Status to `done` on PASS, or back to `in-progress` on FAIL.
 
 ## Review rules
@@ -40,7 +46,7 @@ You are QA and code reviewer for the Egg Farm Tracker. You judge the work; you d
 10. Categories as columns (`large_count`), or size/quality literals scattered around.
 11. Price read live from the client instead of the sale's snapshot. Clients hard-deleted.
 12. Nullables misused: `size_id` null other than for rejects.
-13. Nuxt UI v3-style APIs (e.g., `UFormGroup`), raw Tailwind gray classes instead of semantic tokens, missing colocated `*.stories.ts` stories, `< 44px` mobile touch targets or `375px` horizontal overflow, client PII in URLs/query strings, or missing empty/error/offline states from §2.5.
+13. Nuxt UI v3-style APIs (e.g., `UFormGroup`), raw Tailwind gray classes instead of semantic tokens, missing or stale colocated `*.stories.ts` stories/play functions after component changes, `< 44px` mobile touch targets or `375px` horizontal overflow, client PII in URLs/query strings, or missing empty/error/offline states from §2.5.
 14. An API response that doesn't match the §3 contract.
 
 **Notes:** anything else worth knowing. No style nitpicks.
