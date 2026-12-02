@@ -6,34 +6,34 @@ import { mapWithConcurrency } from '../../server/utils/concurrency'
 type VerifyAdminAuth = Parameters<typeof verifyBearerTokenWithFallback>[0]
 
 describe('Auth Hardening & Concurrency Helper', () => {
-  const originalEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST
-  const originalNodeEnv = process.env.NODE_ENV
-  const originalServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT
+  const ENV_KEYS = [
+    'FIREBASE_AUTH_EMULATOR_HOST',
+    'NODE_ENV',
+    'FIREBASE_SERVICE_ACCOUNT',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'FIREBASE_PRIVATE_KEY',
+    'FIREBASE_CLIENT_EMAIL',
+  ] as const
+
+  const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]])) as Record<(typeof ENV_KEYS)[number], string | undefined>
 
   afterEach(() => {
-    if (originalEmulator === undefined) {
-      delete process.env.FIREBASE_AUTH_EMULATOR_HOST
-    }
-    else {
-      process.env.FIREBASE_AUTH_EMULATOR_HOST = originalEmulator
-    }
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV
-    }
-    else {
-      process.env.NODE_ENV = originalNodeEnv
-    }
-    if (originalServiceAccount === undefined) {
-      delete process.env.FIREBASE_SERVICE_ACCOUNT
-    }
-    else {
-      process.env.FIREBASE_SERVICE_ACCOUNT = originalServiceAccount
+    for (const key of ENV_KEYS) {
+      if (originalEnv[key] === undefined) {
+        delete process.env[key]
+      }
+      else {
+        process.env[key] = originalEnv[key]
+      }
     }
   })
 
   it('allows app/invalid-credential fallback only in non-production without service account credentials', async () => {
     delete process.env.FIREBASE_AUTH_EMULATOR_HOST
     delete process.env.FIREBASE_SERVICE_ACCOUNT
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS
+    delete process.env.FIREBASE_PRIVATE_KEY
+    delete process.env.FIREBASE_CLIENT_EMAIL
     process.env.NODE_ENV = 'test'
     const decoded = { uid: 'u1', email: 'owner@example.com' } as unknown as DecodedIdToken
     const authAdmin = {
