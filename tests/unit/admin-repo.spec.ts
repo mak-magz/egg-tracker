@@ -4,7 +4,7 @@ import type { H3Event } from 'h3'
 import { requireAdmin } from '../../server/utils/auth'
 import * as authUtils from '../../server/utils/auth'
 import { listAdminTenants, getAdminTenantDetails } from '../../server/repositories/admin-tenants'
-import { getFleetMigrationStatus, runBatchMigrations, runSingleTenantMigration } from '../../server/repositories/admin-migrations'
+import { getFleetMigrationStatus, runBatchMigrations, runSingleTenantMigration, SYSTEM_SCHEMA_VERSION } from '../../server/repositories/admin-migrations'
 import { assignUserToFarm, reassignUserFarm, listFirebaseUsers } from '../../server/repositories/admin-users'
 import * as tursoDb from '../../server/db/turso'
 import * as controlSchema from '../../server/db/schema/control'
@@ -400,14 +400,14 @@ describe('Admin Migrations Turso Cloud Compatibility and Schema Meta', () => {
       }),
     } as any)
     vi.spyOn(tursoDb, 'getTenantLibsqlClient').mockReturnValue({} as any)
-    vi.spyOn(tursoDb, 'readTenantSchemaVersion').mockResolvedValue(3)
+    vi.spyOn(tursoDb, 'readTenantSchemaVersion').mockResolvedValue(tursoDb.TENANT_SCHEMA_USER_VERSION)
 
     const status = await getFleetMigrationStatus()
     expect(status.fleetSummary.total).toBe(1)
     expect(status.fleetSummary.upToDate).toBe(1)
     expect(status.fleetSummary.pending).toBe(0)
     expect(status.tenants[0]?.status).toBe('up_to_date')
-    expect(status.tenants[0]?.currentVersion).toBe('v3')
+    expect(status.tenants[0]?.currentVersion).toBe(SYSTEM_SCHEMA_VERSION)
   })
 
   it('runSingleTenantMigration bootstraps control DB and sanitizes errors without leaking credentials', async () => {
@@ -434,7 +434,7 @@ describe('Admin Migrations Turso Cloud Compatibility and Schema Meta', () => {
     const res = await runSingleTenantMigration('tenant-cloud-1', 'admin@tamago.farm')
     expect(bootstrapSpy).toHaveBeenCalled()
     expect(res.success).toBe(true)
-    expect(res.version).toBe('v3')
+    expect(res.version).toBe(SYSTEM_SCHEMA_VERSION)
     expect(auditSpy).toHaveBeenCalledWith(expect.objectContaining({
       actionType: 'schema_migration',
       targetId: 'tenant-cloud-1',

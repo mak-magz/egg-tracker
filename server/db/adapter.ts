@@ -18,6 +18,37 @@ import {
   SYNC_MUTATION_META,
 } from '../../shared/constants/sync-errors'
 
+export type DbExecutor = BaseSQLiteDatabase<'async', any, typeof schema>
+
+const txMutexes = new WeakMap<object, Promise<void>>()
+
+async function withTx<T>(
+  db: DbExecutor,
+  inTransaction: boolean,
+  fn: (tx: DbExecutor) => Promise<T>,
+): Promise<T> {
+  if (inTransaction) {
+    return await fn(db)
+  }
+  const prev = txMutexes.get(db) ?? Promise.resolve()
+  let release!: () => void
+  const next = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queued = prev.then(() => next)
+  txMutexes.set(db, queued)
+  await prev
+  try {
+    return await db.transaction(async tx => await fn(tx as DbExecutor))
+  }
+  finally {
+    release()
+    if (txMutexes.get(db) === queued) {
+      txMutexes.delete(db)
+    }
+  }
+}
+
 export interface RpcErrorShape {
   code: string
   message: string
@@ -321,20 +352,26 @@ function assertValidLineInputs(sizeIds: unknown, eggs: unknown, prices: unknown)
   }
 }
 
+export interface DrizzleClientOptions {
+  /** Returns true when an external transaction (e.g. OPFS runSerializedAtomicMutation) is already active. */
+  isInTransaction?: () => boolean
+}
+
 export function createDrizzleBackedClient(
   drizzleDb: BaseSQLiteDatabase<'async', any, typeof schema>,
   tenantMetaOrGetter: TenantMeta | (() => TenantMeta),
+  options?: DrizzleClientOptions,
 ) {
   const getMeta = (): TenantMeta => (typeof tenantMetaOrGetter === 'function' ? tenantMetaOrGetter() : tenantMetaOrGetter)
 
-  async function getNextSaleNumber(explicitNumber?: string | number): Promise<string> {
+  async function getNextSaleNumber(explicitNumber?: string | number, db: DbExecutor = drizzleDb): Promise<string> {
     if (explicitNumber !== undefined && explicitNumber !== null && String(explicitNumber).trim() !== '') {
       return String(explicitNumber).trim()
     }
     const now = new Date().toISOString()
     const deviceId = getMeta().deviceId || 'D1'
     try {
-      const [row] = await drizzleDb
+      const [row] = await db
         .insert(schema.localCounters)
         .values({ id: 'sales', nextNumber: 2, updatedAt: now })
         .onConflictDoUpdate({
@@ -349,7 +386,7 @@ export function createDrizzleBackedClient(
       return formatSequenceNumber(deviceId, assigned)
     }
     catch {
-      const [row] = await drizzleDb
+      const [row] = await db
         .update(schema.saleCounters)
         .set({
           nextNumber: sql`${schema.saleCounters.nextNumber} + 1`,
@@ -362,14 +399,14 @@ export function createDrizzleBackedClient(
     }
   }
 
-  async function getNextOrderNumber(explicitNumber?: string | number): Promise<string> {
+  async function getNextOrderNumber(explicitNumber?: string | number, db: DbExecutor = drizzleDb): Promise<string> {
     if (explicitNumber !== undefined && explicitNumber !== null && String(explicitNumber).trim() !== '') {
       return String(explicitNumber).trim()
     }
     const now = new Date().toISOString()
     const deviceId = getMeta().deviceId || 'D1'
     try {
-      const [row] = await drizzleDb
+      const [row] = await db
         .insert(schema.localCounters)
         .values({ id: 'orders', nextNumber: 2, updatedAt: now })
         .onConflictDoUpdate({
@@ -384,7 +421,7 @@ export function createDrizzleBackedClient(
       return formatSequenceNumber(deviceId, assigned)
     }
     catch {
-      const [row] = await drizzleDb
+      const [row] = await db
         .update(schema.orderCounters)
         .set({
           nextNumber: sql`${schema.orderCounters.nextNumber} + 1`,
@@ -397,8 +434,8 @@ export function createDrizzleBackedClient(
     }
   }
 
-  async function compactSizeOrder() {
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+  async function compactSizeOrder(db: DbExecutor = drizzleDb) {
+    const allSizes = await db.select().from(schema.sizes)
     allSizes.sort((a, b) => {
       const aArch = a.archivedAt !== null ? 1 : 0
       const bArch = b.archivedAt !== null ? 1 : 0
@@ -410,19 +447,19 @@ export function createDrizzleBackedClient(
     for (let i = 0; i < allSizes.length; i++) {
       const s = allSizes[i]!
       if (s.sortOrder !== i) {
-        await drizzleDb.update(schema.sizes).set({ sortOrder: i, updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, s.id))
+        await db.update(schema.sizes).set({ sortOrder: i, updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, s.id))
       }
     }
   }
 
-  async function getOnHandMap(sizeIds?: string[]): Promise<{ sizeId: string, eggs: number }[]> {
-    const allSizes = await drizzleDb.select({ id: schema.sizes.id }).from(schema.sizes)
+  async function getOnHandMap(sizeIds?: string[], db: DbExecutor = drizzleDb): Promise<{ sizeId: string, eggs: number }[]> {
+    const allSizes = await db.select({ id: schema.sizes.id }).from(schema.sizes)
     const wantedIds = sizeIds && sizeIds.length > 0
       ? allSizes.filter(s => sizeIds.includes(s.id)).map(s => s.id)
       : allSizes.map(s => s.id)
     wantedIds.sort()
 
-    const prodRows = await drizzleDb
+    const prodRows = await db
       .select({
         sizeId: schema.production.sizeId,
         eggs: sql<number>`coalesce(sum(${schema.production.eggs}), 0)`,
@@ -431,7 +468,7 @@ export function createDrizzleBackedClient(
       .where(eq(schema.production.quality, 'good'))
       .groupBy(schema.production.sizeId)
 
-    const soldRows = await drizzleDb
+    const soldRows = await db
       .select({
         sizeId: schema.saleLines.sizeId,
         eggs: sql<number>`coalesce(sum(${schema.saleLines.eggs}), 0)`,
@@ -450,7 +487,7 @@ export function createDrizzleBackedClient(
     }))
   }
 
-  async function checkSaleShortfall(sizeIds: string[], needed: number[], confirm: boolean) {
+  async function checkSaleShortfall(sizeIds: string[], needed: number[], confirm: boolean, db: DbExecutor = drizzleDb) {
     if (!sizeIds || !needed || sizeIds.length !== needed.length) {
       throw new TmError('TM005', 'malformed shortfall check')
     }
@@ -460,9 +497,9 @@ export function createDrizzleBackedClient(
     }
     if (wanted.length === 0) return
 
-    const onHandList = await getOnHandMap(wanted.map(w => w.sizeId))
+    const onHandList = await getOnHandMap(wanted.map(w => w.sizeId), db)
     const ohMap = new Map(onHandList.map(o => [o.sizeId, o.eggs]))
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(s => [s.id, s]))
 
     const shortfalls = wanted
@@ -485,7 +522,7 @@ export function createDrizzleBackedClient(
     }
   }
 
-  async function validateSaleLines(sizeIds: string[], eggs: number[], prices: number[], existingSizeIds: string[] = []) {
+  async function validateSaleLines(sizeIds: string[], eggs: number[], prices: number[], existingSizeIds: string[] = [], db: DbExecutor = drizzleDb) {
     if (
       !Array.isArray(sizeIds) || !Array.isArray(eggs) || !Array.isArray(prices)
       || sizeIds.length !== eggs.length || sizeIds.length !== prices.length
@@ -512,7 +549,7 @@ export function createDrizzleBackedClient(
       throw new TmError('TM031', 'price has too many decimals', { hint: 'too_many_decimals' })
     }
 
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(s => [s.id, s]))
     const existingSet = new Set(existingSizeIds)
 
@@ -524,28 +561,28 @@ export function createDrizzleBackedClient(
     }
   }
 
-  async function validateSaleClient(type: string, clientId: string | null | undefined, existingClientId: string | null = null) {
+  async function validateSaleClient(type: string, clientId: string | null | undefined, existingClientId: string | null = null, db: DbExecutor = drizzleDb) {
     if (type === 'delivery' && !clientId) {
       throw new TmError('TM032', 'a delivery needs a client', { hint: 'required' })
     }
     if (clientId && clientId !== existingClientId) {
-      const [c] = await drizzleDb.select().from(schema.clients).where(eq(schema.clients.id, clientId))
+      const [c] = await db.select().from(schema.clients).where(eq(schema.clients.id, clientId))
       if (!c || c.archivedAt !== null) {
         throw new TmError('TM032', 'client is not available', { hint: 'invalid' })
       }
     }
   }
 
-  async function buildSaleJson(saleId: string) {
-    const [s] = await drizzleDb.select().from(schema.sales).where(eq(schema.sales.id, saleId))
+  async function buildSaleJson(saleId: string, db: DbExecutor = drizzleDb) {
+    const [s] = await db.select().from(schema.sales).where(eq(schema.sales.id, saleId))
     if (!s) return null
     let orderNumber: string | number | null = null
     if (s.orderId) {
-      const [o] = await drizzleDb.select({ orderNumber: schema.orders.orderNumber }).from(schema.orders).where(eq(schema.orders.id, s.orderId))
+      const [o] = await db.select({ orderNumber: schema.orders.orderNumber }).from(schema.orders).where(eq(schema.orders.id, s.orderId))
       orderNumber = o?.orderNumber ?? null
     }
-    const lines = await drizzleDb.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const lines = await db.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(z => [z.id, z]))
     lines.sort((a, b) => {
       const za = sizeMap.get(a.sizeId)
@@ -575,8 +612,8 @@ export function createDrizzleBackedClient(
     }
   }
 
-  async function getOrderDeliveredEggs(orderId: string): Promise<Map<string, number>> {
-    const rows = await drizzleDb
+  async function getOrderDeliveredEggs(orderId: string, db: DbExecutor = drizzleDb): Promise<Map<string, number>> {
+    const rows = await db
       .select({
         sizeId: schema.saleLines.sizeId,
         eggs: sql<number>`coalesce(sum(${schema.saleLines.eggs}), 0)`,
@@ -588,27 +625,27 @@ export function createDrizzleBackedClient(
     return new Map(rows.map(r => [r.sizeId, Number(r.eggs)]))
   }
 
-  async function computeOrderStatus(orderId: string): Promise<(typeof schema.orders.$inferSelect)['status'] | null> {
-    const [o] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+  async function computeOrderStatus(orderId: string, db: DbExecutor = drizzleDb): Promise<(typeof schema.orders.$inferSelect)['status'] | null> {
+    const [o] = await db.select().from(schema.orders).where(eq(schema.orders.id, orderId))
     if (!o) return null
     if (o.status === 'cancelled' || o.closedShortAt !== null) return o.status
-    const delivered = await getOrderDeliveredEggs(orderId)
+    const delivered = await getOrderDeliveredEggs(orderId, db)
     let totalDelivered = 0
     for (const v of delivered.values()) totalDelivered += v
     if (totalDelivered === 0) {
       return (o.status === 'requested' || o.status === 'confirmed' || o.status === 'ready') ? o.status : 'ready'
     }
-    const lines = await drizzleDb.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+    const lines = await db.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
     const hasRemaining = lines.some(l => l.eggs > (delivered.get(l.sizeId) ?? 0))
     return hasRemaining ? 'partially_fulfilled' : 'fulfilled'
   }
 
-  async function buildOrderJson(orderId: string, withDeliveries = false) {
-    const [o] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+  async function buildOrderJson(orderId: string, withDeliveries = false, db: DbExecutor = drizzleDb) {
+    const [o] = await db.select().from(schema.orders).where(eq(schema.orders.id, orderId))
     if (!o) return null
-    const lines = await drizzleDb.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
-    const delivered = await getOrderDeliveredEggs(orderId)
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const lines = await db.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+    const delivered = await getOrderDeliveredEggs(orderId, db)
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(z => [z.id, z]))
     lines.sort((a, b) => {
       const za = sizeMap.get(a.sizeId)
@@ -618,7 +655,7 @@ export function createDrizzleBackedClient(
       return a.sizeId < b.sizeId ? -1 : 1
     })
 
-    const linkedSales = await drizzleDb
+    const linkedSales = await db
       .select()
       .from(schema.sales)
       .where(eq(schema.sales.orderId, orderId))
@@ -661,7 +698,7 @@ export function createDrizzleBackedClient(
 
     const saleIds = linkedSales.map(s => s.id)
     const allSaleLines = saleIds.length > 0
-      ? await drizzleDb.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, saleIds))
+      ? await db.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, saleIds))
       : []
     const saleLinesBySale = new Map<string, typeof allSaleLines>()
     for (const sl of allSaleLines) {
@@ -691,16 +728,16 @@ export function createDrizzleBackedClient(
     return { ...base, deliveries }
   }
 
-  async function buildOrdersJsonBatch(orderRows: (typeof schema.orders.$inferSelect)[]) {
+  async function buildOrdersJsonBatch(orderRows: (typeof schema.orders.$inferSelect)[], db: DbExecutor = drizzleDb) {
     if (orderRows.length === 0) return []
     const orderIds = orderRows.map(o => o.id)
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(z => [z.id, z]))
-    const allOrderLines = await drizzleDb.select().from(schema.orderLines).where(inArray(schema.orderLines.orderId, orderIds))
-    const allLinkedSales = await drizzleDb.select().from(schema.sales).where(inArray(schema.sales.orderId, orderIds))
+    const allOrderLines = await db.select().from(schema.orderLines).where(inArray(schema.orderLines.orderId, orderIds))
+    const allLinkedSales = await db.select().from(schema.sales).where(inArray(schema.sales.orderId, orderIds))
     const nonVoidSaleIds = allLinkedSales.filter(s => s.voidedAt === null).map(s => s.id)
     const allNonVoidSaleLines = nonVoidSaleIds.length > 0
-      ? await drizzleDb.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, nonVoidSaleIds))
+      ? await db.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, nonVoidSaleIds))
       : []
 
     const orderIdBySaleId = new Map(allLinkedSales.map(s => [s.id, s.orderId!]))
@@ -777,15 +814,15 @@ export function createDrizzleBackedClient(
     })
   }
 
-  async function buildProductionDaysJson(from?: string | null, to?: string | null) {
-    const allRows = await drizzleDb.select().from(schema.production)
+  async function buildProductionDaysJson(from?: string | null, to?: string | null, db: DbExecutor = drizzleDb) {
+    const allRows = await db.select().from(schema.production)
     const hasAny = allRows.length > 0
     const filtered = allRows.filter((r) => {
       if (from && r.producedOn < from) return false
       if (to && r.producedOn > to) return false
       return true
     })
-    const allSizes = await drizzleDb.select().from(schema.sizes)
+    const allSizes = await db.select().from(schema.sizes)
     const sizeMap = new Map(allSizes.map(s => [s.id, s]))
 
     const byDate = new Map<string, typeof filtered>()
@@ -815,7 +852,10 @@ export function createDrizzleBackedClient(
     return { hasAny, days }
   }
 
-  async function dispatchRpc(fn: string, args: Record<string, unknown>): Promise<unknown> {
+  async function dispatchRpc(fn: string, args: Record<string, unknown>, db?: DbExecutor): Promise<unknown> {
+    const inTransaction = db !== undefined || Boolean(options?.isInTransaction?.())
+    const exec = db ?? drizzleDb
+
     switch (fn) {
       case 'update_farm_settings': {
         const farmName = args.p_farm_name as string | undefined
@@ -829,12 +869,12 @@ export function createDrizzleBackedClient(
         if (currency) patch.currency = currency
 
         const meta = getMeta()
-        const [existing] = await drizzleDb.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
+        const [existing] = await exec.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
         if (existing) {
-          await drizzleDb.update(schema.farmSettings).set(patch).where(eq(schema.farmSettings.id, 'default'))
+          await exec.update(schema.farmSettings).set(patch).where(eq(schema.farmSettings.id, 'default'))
         }
         else {
-          await drizzleDb.insert(schema.farmSettings).values({
+          await exec.insert(schema.farmSettings).values({
             id: 'default',
             farmName: farmName ?? meta.name,
             eggsPerTray: eggsPerTray ?? meta.eggsPerTray,
@@ -850,7 +890,7 @@ export function createDrizzleBackedClient(
         if (eggsPerTray !== undefined) meta.eggsPerTray = eggsPerTray
         if (currency) meta.currency = currency
 
-        const sizeRows = await drizzleDb.select().from(schema.sizes)
+        const sizeRows = await exec.select().from(schema.sizes)
         return {
           id: meta.tenantId,
           name: meta.name,
@@ -870,10 +910,10 @@ export function createDrizzleBackedClient(
       }
 
       case 'get_inventory': {
-        const onHand = await getOnHandMap()
+        const onHand = await getOnHandMap(undefined, exec)
         const ohMap = new Map(onHand.map(o => [o.sizeId, o.eggs]))
 
-        const openOrders = await drizzleDb
+        const openOrders = await exec
           .select()
           .from(schema.orders)
           .where(
@@ -886,8 +926,8 @@ export function createDrizzleBackedClient(
         const owedMap = new Map<string, number>()
         if (openOrders.length > 0) {
           const openOrderIds = openOrders.map(o => o.id)
-          const allOrderLines = await drizzleDb.select().from(schema.orderLines).where(inArray(schema.orderLines.orderId, openOrderIds))
-          const nonVoidLinkedSales = await drizzleDb
+          const allOrderLines = await exec.select().from(schema.orderLines).where(inArray(schema.orderLines.orderId, openOrderIds))
+          const nonVoidLinkedSales = await exec
             .select({ id: schema.sales.id, orderId: schema.sales.orderId })
             .from(schema.sales)
             .where(and(inArray(schema.sales.orderId, openOrderIds), isNull(schema.sales.voidedAt)))
@@ -896,7 +936,7 @@ export function createDrizzleBackedClient(
           const delivByOrder = new Map<string, Map<string, number>>()
 
           if (nonVoidSaleIds.length > 0) {
-            const saleLines = await drizzleDb.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, nonVoidSaleIds))
+            const saleLines = await exec.select().from(schema.saleLines).where(inArray(schema.saleLines.saleId, nonVoidSaleIds))
             for (const sl of saleLines) {
               const oid = orderBySale.get(sl.saleId)
               if (!oid) continue
@@ -916,7 +956,7 @@ export function createDrizzleBackedClient(
           }
         }
 
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         allSizes.sort((a, b) => {
           const aArch = a.archivedAt !== null ? 1 : 0
           const bArch = b.archivedAt !== null ? 1 : 0
@@ -926,8 +966,8 @@ export function createDrizzleBackedClient(
           return a.id < b.id ? -1 : 1
         })
 
-        const prodGood = await drizzleDb.select({ id: schema.production.id }).from(schema.production).where(eq(schema.production.quality, 'good')).limit(1)
-        const nonVoidSales = await drizzleDb.select({ id: schema.sales.id }).from(schema.sales).where(isNull(schema.sales.voidedAt)).limit(1)
+        const prodGood = await exec.select({ id: schema.production.id }).from(schema.production).where(eq(schema.production.quality, 'good')).limit(1)
+        const nonVoidSales = await exec.select({ id: schema.sales.id }).from(schema.sales).where(isNull(schema.sales.voidedAt)).limit(1)
         const hasAny = prodGood.length > 0 || nonVoidSales.length > 0
 
         const sizes = allSizes
@@ -947,11 +987,11 @@ export function createDrizzleBackedClient(
 
       case 'get_on_hand': {
         const sizeIds = args.p_size_ids as string[] | undefined
-        return { onHand: await getOnHandMap(sizeIds) }
+        return { onHand: await getOnHandMap(sizeIds, exec) }
       }
 
       case 'production_days': {
-        return await buildProductionDaysJson(args.p_from as string | undefined, args.p_to as string | undefined)
+        return await buildProductionDaysJson(args.p_from as string | undefined, args.p_to as string | undefined, exec)
       }
 
       case 'log_production': {
@@ -969,56 +1009,58 @@ export function createDrizzleBackedClient(
         if (new Set(positiveSizeIds).size !== positiveSizeIds.length) throw new TmError('TM005', 'duplicate size')
         if (rejects === 0 && positiveSizeIds.length === 0) throw new TmError('TM004', 'nothing entered')
 
-        const [prevSub] = await drizzleDb.select().from(schema.productionSubmissions).where(eq(schema.productionSubmissions.id, subId))
-        if (prevSub) {
-          const { days } = await buildProductionDaysJson(prevSub.producedOn, prevSub.producedOn)
-          return {
-            day: days[0] ?? { date: prevSub.producedOn, good: [], goodTotal: 0, rejects: 0 },
-            hadBefore: prevSub.hadBefore,
-            replayed: true,
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [prevSub] = await tx.select().from(schema.productionSubmissions).where(eq(schema.productionSubmissions.id, subId))
+          if (prevSub) {
+            const { days } = await buildProductionDaysJson(prevSub.producedOn, prevSub.producedOn, tx)
+            return {
+              day: days[0] ?? { date: prevSub.producedOn, good: [], goodTotal: 0, rejects: 0 },
+              hadBefore: prevSub.hadBefore,
+              replayed: true,
+            }
           }
-        }
 
-        const existingOnDay = await drizzleDb.select().from(schema.production).where(eq(schema.production.producedOn, day))
-        const hadBefore = existingOnDay.length > 0
+          const existingOnDay = await tx.select().from(schema.production).where(eq(schema.production.producedOn, day))
+          const hadBefore = existingOnDay.length > 0
 
-        const allSizes = await drizzleDb.select().from(schema.sizes)
-        const activeIds = new Set(allSizes.filter(s => s.archivedAt === null).map(s => s.id))
-        for (const sid of positiveSizeIds) {
-          if (!activeIds.has(sid)) throw new TmError('TM001', 'unknown size')
-        }
-
-        const now = new Date().toISOString()
-        for (let i = 0; i < sizeIds.length; i++) {
-          const count = eggs[i] ?? 0
-          const sid = sizeIds[i]!
-          if (count <= 0) continue
-          const existingRow = existingOnDay.find(r => r.quality === 'good' && r.sizeId === sid)
-          const nextCount = (existingRow?.eggs ?? 0) + count
-          if (nextCount > 1_000_000) throw new TmError('TM007', 'too large')
-          if (existingRow) {
-            await drizzleDb.update(schema.production).set({ eggs: nextCount, updatedAt: now }).where(eq(schema.production.id, existingRow.id))
+          const allSizes = await tx.select().from(schema.sizes)
+          const activeIds = new Set(allSizes.filter(s => s.archivedAt === null).map(s => s.id))
+          for (const sid of positiveSizeIds) {
+            if (!activeIds.has(sid)) throw new TmError('TM001', 'unknown size')
           }
-          else {
-            await drizzleDb.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: sid, quality: 'good', eggs: count, createdAt: now, updatedAt: now })
-          }
-        }
 
-        if (rejects > 0) {
-          const existingRej = existingOnDay.find(r => r.quality === 'reject')
-          const nextRej = (existingRej?.eggs ?? 0) + rejects
-          if (nextRej > 1_000_000) throw new TmError('TM007', 'too large')
-          if (existingRej) {
-            await drizzleDb.update(schema.production).set({ eggs: nextRej, updatedAt: now }).where(eq(schema.production.id, existingRej.id))
+          const now = new Date().toISOString()
+          for (let i = 0; i < sizeIds.length; i++) {
+            const count = eggs[i] ?? 0
+            const sid = sizeIds[i]!
+            if (count <= 0) continue
+            const existingRow = existingOnDay.find(r => r.quality === 'good' && r.sizeId === sid)
+            const nextCount = (existingRow?.eggs ?? 0) + count
+            if (nextCount > 1_000_000) throw new TmError('TM007', 'too large')
+            if (existingRow) {
+              await tx.update(schema.production).set({ eggs: nextCount, updatedAt: now }).where(eq(schema.production.id, existingRow.id))
+            }
+            else {
+              await tx.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: sid, quality: 'good', eggs: count, createdAt: now, updatedAt: now })
+            }
           }
-          else {
-            await drizzleDb.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: null, quality: 'reject', eggs: rejects, createdAt: now, updatedAt: now })
-          }
-        }
 
-        await drizzleDb.insert(schema.productionSubmissions).values({ id: subId, producedOn: day, hadBefore, createdAt: now, updatedAt: now })
-        const { days } = await buildProductionDaysJson(day, day)
-        return { day: days[0]!, hadBefore, replayed: false }
+          if (rejects > 0) {
+            const existingRej = existingOnDay.find(r => r.quality === 'reject')
+            const nextRej = (existingRej?.eggs ?? 0) + rejects
+            if (nextRej > 1_000_000) throw new TmError('TM007', 'too large')
+            if (existingRej) {
+              await tx.update(schema.production).set({ eggs: nextRej, updatedAt: now }).where(eq(schema.production.id, existingRej.id))
+            }
+            else {
+              await tx.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: null, quality: 'reject', eggs: rejects, createdAt: now, updatedAt: now })
+            }
+          }
+
+          await tx.insert(schema.productionSubmissions).values({ id: subId, producedOn: day, hadBefore, createdAt: now, updatedAt: now })
+          const { days } = await buildProductionDaysJson(day, day, tx)
+          return { day: days[0]!, hadBefore, replayed: false }
+        })
       }
 
       case 'replace_production_day': {
@@ -1036,38 +1078,40 @@ export function createDrizzleBackedClient(
         if (rejects === 0 && positiveSizeIds.length === 0) throw new TmError('TM004', 'nothing entered')
         if (rejects > 1_000_000 || eggs.some(e => e > 1_000_000)) throw new TmError('TM007', 'too large')
 
-        const existingOnDay = await drizzleDb.select().from(schema.production).where(eq(schema.production.producedOn, day))
-        if (existingOnDay.length === 0) throw new TmError('TM003', 'day has no production')
+        return await withTx(exec, inTransaction, async (tx) => {
+          const existingOnDay = await tx.select().from(schema.production).where(eq(schema.production.producedOn, day))
+          if (existingOnDay.length === 0) throw new TmError('TM003', 'day has no production')
 
-        const allSizes = await drizzleDb.select().from(schema.sizes)
-        const allowedIds = new Set([
-          ...allSizes.filter(s => s.archivedAt === null).map(s => s.id),
-          ...existingOnDay.filter(r => r.sizeId !== null).map(r => r.sizeId!),
-        ])
-        for (const sid of positiveSizeIds) {
-          if (!allowedIds.has(sid)) throw new TmError('TM001', 'unknown size')
-        }
-
-        await drizzleDb.delete(schema.production).where(eq(schema.production.producedOn, day))
-        const now = new Date().toISOString()
-        for (let i = 0; i < sizeIds.length; i++) {
-          if ((eggs[i] ?? 0) > 0) {
-            await drizzleDb.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: sizeIds[i]!, quality: 'good', eggs: eggs[i]!, createdAt: now, updatedAt: now })
+          const allSizes = await tx.select().from(schema.sizes)
+          const allowedIds = new Set([
+            ...allSizes.filter(s => s.archivedAt === null).map(s => s.id),
+            ...existingOnDay.filter(r => r.sizeId !== null).map(r => r.sizeId!),
+          ])
+          for (const sid of positiveSizeIds) {
+            if (!allowedIds.has(sid)) throw new TmError('TM001', 'unknown size')
           }
-        }
-        if (rejects > 0) {
-          await drizzleDb.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: null, quality: 'reject', eggs: rejects, createdAt: now, updatedAt: now })
-        }
-        const { days } = await buildProductionDaysJson(day, day)
-        return { day: days[0]! }
+
+          await tx.delete(schema.production).where(eq(schema.production.producedOn, day))
+          const now = new Date().toISOString()
+          for (let i = 0; i < sizeIds.length; i++) {
+            if ((eggs[i] ?? 0) > 0) {
+              await tx.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: sizeIds[i]!, quality: 'good', eggs: eggs[i]!, createdAt: now, updatedAt: now })
+            }
+          }
+          if (rejects > 0) {
+            await tx.insert(schema.production).values({ id: generateUuid(), producedOn: day, sizeId: null, quality: 'reject', eggs: rejects, createdAt: now, updatedAt: now })
+          }
+          const { days } = await buildProductionDaysJson(day, day, tx)
+          return { day: days[0]! }
+        })
       }
 
       case 'delete_production_day': {
         const day = args.p_day as string
         if (!day) throw new TmError('TM003', 'day has no production')
-        const { days } = await buildProductionDaysJson(day, day)
+        const { days } = await buildProductionDaysJson(day, day, exec)
         if (!days[0]) throw new TmError('TM003', 'day has no production')
-        await drizzleDb.delete(schema.production).where(eq(schema.production.producedOn, day))
+        await exec.delete(schema.production).where(eq(schema.production.producedOn, day))
         return { removed: days[0] }
       }
 
@@ -1079,13 +1123,13 @@ export function createDrizzleBackedClient(
         const name = normalizeSizeName(rawName)
         if (!name || name.length > 40) throw new TmError('TM008', 'size name invalid')
 
-        const [prev] = await drizzleDb.select().from(schema.sizeSubmissions).where(eq(schema.sizeSubmissions.id, subId))
+        const [prev] = await exec.select().from(schema.sizeSubmissions).where(eq(schema.sizeSubmissions.id, subId))
         if (prev) {
           if (prev.name.toLowerCase() !== name.toLowerCase()) throw new TmError('TM013', 'submission reused')
           return { changedId: prev.sizeId, replayed: true }
         }
 
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         const clash = allSizes.find(s => s.name.trim().toLowerCase() === name.toLowerCase())
         if (clash) {
           throw new TmError('TM009', 'size exists', { details: JSON.stringify({ id: clash.id, name: clash.name, archived: clash.archivedAt !== null }) })
@@ -1100,9 +1144,9 @@ export function createDrizzleBackedClient(
         const now = new Date().toISOString()
         const defaultPrice = parseSizeDefaultPrice(args.p_default_price, false)
 
-        await drizzleDb.insert(schema.sizes).values({ id, name, sortOrder: maxSort + 1, colorSlot, defaultPrice, archivedAt: null, createdAt: now, updatedAt: now })
-        await drizzleDb.insert(schema.sizeSubmissions).values({ id: subId, sizeId: id, name, createdAt: now, updatedAt: now })
-        await compactSizeOrder()
+        await exec.insert(schema.sizes).values({ id, name, sortOrder: maxSort + 1, colorSlot, defaultPrice, archivedAt: null, createdAt: now, updatedAt: now })
+        await exec.insert(schema.sizeSubmissions).values({ id: subId, sizeId: id, name, createdAt: now, updatedAt: now })
+        await compactSizeOrder(exec)
         return { changedId: id, replayed: false }
       }
 
@@ -1114,7 +1158,7 @@ export function createDrizzleBackedClient(
         if (!name || name.length > 40) throw new TmError('TM008', 'size name invalid')
         const defaultPrice = parseSizeDefaultPrice(args.p_default_price, true)
 
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         const target = allSizes.find(s => s.id === sizeId)
         if (!target) throw new TmError('TM011', 'unknown size')
         if (target.archivedAt !== null) throw new TmError('TM012', 'size is archived')
@@ -1134,7 +1178,7 @@ export function createDrizzleBackedClient(
           changed = true
         }
         if (changed) {
-          await drizzleDb.update(schema.sizes).set(updatePayload).where(eq(schema.sizes.id, sizeId))
+          await exec.update(schema.sizes).set(updatePayload).where(eq(schema.sizes.id, sizeId))
         }
         return { changedId: sizeId }
       }
@@ -1144,7 +1188,7 @@ export function createDrizzleBackedClient(
         if (!Array.isArray(orderIds) || orderIds.length > 100 || orderIds.some(id => !id) || new Set(orderIds).size !== orderIds.length) {
           throw new TmError('TM005', 'malformed order')
         }
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         const active = allSizes.filter(s => s.archivedAt === null)
         active.sort((a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name < b.name ? -1 : 1))
         const activeSet = new Set(active.map(s => s.id))
@@ -1156,34 +1200,34 @@ export function createDrizzleBackedClient(
         }
         const now = new Date().toISOString()
         for (let i = 0; i < orderIds.length; i++) {
-          await drizzleDb.update(schema.sizes).set({ sortOrder: i, updatedAt: now }).where(eq(schema.sizes.id, orderIds[i]!))
+          await exec.update(schema.sizes).set({ sortOrder: i, updatedAt: now }).where(eq(schema.sizes.id, orderIds[i]!))
         }
-        await compactSizeOrder()
+        await compactSizeOrder(exec)
         return { changed: true }
       }
 
       case 'archive_size': {
         const sizeId = args.p_size_id as string
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         const target = allSizes.find(s => s.id === sizeId)
         if (!target) throw new TmError('TM011', 'unknown size')
         if (target.archivedAt !== null) throw new TmError('TM012', 'already archived')
         const activeOthers = allSizes.filter(s => s.id !== sizeId && s.archivedAt === null)
         if (activeOthers.length === 0) throw new TmError('TM010', 'keep at least one active size')
-        await drizzleDb.update(schema.sizes).set({ archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, sizeId))
-        await compactSizeOrder()
+        await exec.update(schema.sizes).set({ archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, sizeId))
+        await compactSizeOrder(exec)
         return { changedId: sizeId }
       }
 
       case 'restore_size': {
         const sizeId = args.p_size_id as string
-        const allSizes = await drizzleDb.select().from(schema.sizes)
+        const allSizes = await exec.select().from(schema.sizes)
         const target = allSizes.find(s => s.id === sizeId)
         if (!target) throw new TmError('TM011', 'unknown size')
         if (target.archivedAt === null) throw new TmError('TM012', 'not archived')
         const maxSort = allSizes.reduce((m, s) => Math.max(m, s.sortOrder), -1)
-        await drizzleDb.update(schema.sizes).set({ archivedAt: null, sortOrder: maxSort + 1, updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, sizeId))
-        await compactSizeOrder()
+        await exec.update(schema.sizes).set({ archivedAt: null, sortOrder: maxSort + 1, updatedAt: new Date().toISOString() }).where(eq(schema.sizes.id, sizeId))
+        await compactSizeOrder(exec)
         return { changedId: sizeId }
       }
 
@@ -1221,13 +1265,13 @@ export function createDrizzleBackedClient(
           if (!subId) throw new TmError('TM005', 'submission id required')
           const hash = sha256Hex(`${name}\u001F${phone ?? ''}\u001F${price !== null ? price.toFixed(2) : ''}`)
 
-          const [prev] = await drizzleDb.select().from(schema.clientSubmissions).where(eq(schema.clientSubmissions.id, subId))
+          const [prev] = await exec.select().from(schema.clientSubmissions).where(eq(schema.clientSubmissions.id, subId))
           if (prev) {
             if (prev.payloadHash !== hash) throw new TmError('TM024', 'submission reused')
             return { clientId: prev.clientId, replayed: true }
           }
 
-          const allClients = await drizzleDb.select().from(schema.clients)
+          const allClients = await exec.select().from(schema.clients)
           const clash = allClients.find(c => c.name.toLowerCase() === name.toLowerCase())
           if (clash) {
             throw new TmError('TM020', 'client exists', { details: JSON.stringify({ id: clash.id, archived: clash.archivedAt !== null }) })
@@ -1236,8 +1280,8 @@ export function createDrizzleBackedClient(
 
           const id = (args.p_client_id as string) || generateUuid()
           const now = new Date().toISOString()
-          await drizzleDb.insert(schema.clients).values({ id, name, phone, defaultPrice: price, archivedAt: null, version: 1, createdAt: now, updatedAt: now })
-          await drizzleDb.insert(schema.clientSubmissions).values({ id: subId, clientId: id, payloadHash: hash, createdAt: now, updatedAt: now })
+          await exec.insert(schema.clients).values({ id, name, phone, defaultPrice: price, archivedAt: null, version: 1, createdAt: now, updatedAt: now })
+          await exec.insert(schema.clientSubmissions).values({ id: subId, clientId: id, payloadHash: hash, createdAt: now, updatedAt: now })
           return { clientId: id, replayed: false }
         }
         else {
@@ -1245,7 +1289,7 @@ export function createDrizzleBackedClient(
           const version = args.p_version as number
           if (!clientId || version === null || version === undefined) throw new TmError('TM005', 'missing client id or version')
 
-          const allClients = await drizzleDb.select().from(schema.clients)
+          const allClients = await exec.select().from(schema.clients)
           const cur = allClients.find(c => c.id === clientId)
           if (!cur) throw new TmError('TM023', 'unknown client')
 
@@ -1259,7 +1303,7 @@ export function createDrizzleBackedClient(
             throw new TmError('TM020', 'client exists', { details: JSON.stringify({ id: clash.id, archived: clash.archivedAt !== null }) })
           }
 
-          await drizzleDb.update(schema.clients).set({ name, phone, defaultPrice: price, version: cur.version + 1, updatedAt: new Date().toISOString() }).where(eq(schema.clients.id, clientId))
+          await exec.update(schema.clients).set({ name, phone, defaultPrice: price, version: cur.version + 1, updatedAt: new Date().toISOString() }).where(eq(schema.clients.id, clientId))
           return { clientId, changed: true }
         }
       }
@@ -1268,14 +1312,14 @@ export function createDrizzleBackedClient(
       case 'restore_client': {
         const clientId = args.p_client_id as string
         if (!clientId) throw new TmError('TM005', 'client id required')
-        const [cur] = await drizzleDb.select().from(schema.clients).where(eq(schema.clients.id, clientId))
+        const [cur] = await exec.select().from(schema.clients).where(eq(schema.clients.id, clientId))
         if (!cur) throw new TmError('TM023', 'unknown client')
 
         const wantArchive = fn === 'archive_client'
         if (wantArchive && cur.archivedAt !== null) return { clientId, changed: false }
         if (!wantArchive && cur.archivedAt === null) return { clientId, changed: false }
 
-        await drizzleDb
+        await exec
           .update(schema.clients)
           .set({
             archivedAt: wantArchive ? new Date().toISOString() : null,
@@ -1302,30 +1346,32 @@ export function createDrizzleBackedClient(
         const sortedTriples = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]!, price: prices[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
         const hash = sha256Hex(`${type}\u001F${clientId ?? ''}\u001F${saleDate}\u001F${sortedTriples.map(t => `${t.sid}:${t.eggs}:${t.price.toFixed(2)}`).join('\u001E')}`)
 
-        const [prev] = await drizzleDb.select().from(schema.saleSubmissions).where(eq(schema.saleSubmissions.id, subId))
-        if (prev) {
-          if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
-          return { sale: await buildSaleJson(prev.saleId), replayed: true }
-        }
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [prev] = await tx.select().from(schema.saleSubmissions).where(eq(schema.saleSubmissions.id, subId))
+          if (prev) {
+            if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
+            return { sale: await buildSaleJson(prev.saleId, tx), replayed: true }
+          }
 
-        await validateSaleLines(sizeIds, eggs, prices, [])
-        await validateSaleClient(type, clientId, null)
-        if (saleDate > utcMaxDate()) throw new TmError('TM002', 'sale date future', { hint: 'sale_date' })
-        await checkSaleShortfall(sizeIds, eggs, confirmShortfall)
+          await validateSaleLines(sizeIds, eggs, prices, [], tx)
+          await validateSaleClient(type, clientId, null, tx)
+          if (saleDate > utcMaxDate()) throw new TmError('TM002', 'sale date future', { hint: 'sale_date' })
+          await checkSaleShortfall(sizeIds, eggs, confirmShortfall, tx)
 
-        const saleNumber = await getNextSaleNumber(explicitSaleNumber)
-        const now = new Date().toISOString()
-        const saleId = (args.p_sale_id as string) || generateUuid()
-        const eggsPerTray = getMeta().eggsPerTray
+          const saleNumber = await getNextSaleNumber(explicitSaleNumber, tx)
+          const now = new Date().toISOString()
+          const saleId = (args.p_sale_id as string) || generateUuid()
+          const eggsPerTray = getMeta().eggsPerTray
 
-        await drizzleDb.insert(schema.sales).values({ id: saleId, saleNumber, clientId, type, saleDate, orderId: null, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
-        for (let i = 0; i < sizeIds.length; i++) {
-          const p = Math.round(prices[i]! * 100) / 100
-          const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
-          await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, createdAt: now, updatedAt: now })
-        }
-        await drizzleDb.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
-        return { sale: await buildSaleJson(saleId), replayed: false }
+          await tx.insert(schema.sales).values({ id: saleId, saleNumber, clientId, type, saleDate, orderId: null, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
+          for (let i = 0; i < sizeIds.length; i++) {
+            const p = Math.round(prices[i]! * 100) / 100
+            const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
+            await tx.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, createdAt: now, updatedAt: now })
+          }
+          await tx.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
+          return { sale: await buildSaleJson(saleId, tx), replayed: false }
+        })
       }
 
       case 'update_sale': {
@@ -1341,103 +1387,108 @@ export function createDrizzleBackedClient(
 
         if (!saleId || version === null || version === undefined || !saleDate) throw new TmError('TM005', 'malformed update')
         assertValidLineInputs(sizeIds, eggs, prices)
-        const [cur] = await drizzleDb.select().from(schema.sales).where(eq(schema.sales.id, saleId))
-        if (!cur) throw new TmError('TM027', 'unknown sale')
-        if (cur.voidedAt !== null) throw new TmError('TM043', 'sale voided')
 
-        const curLines = await drizzleDb.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
-        curLines.sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
-        const newSorted = sizeIds.map((sid, i) => ({ sizeId: sid, eggs: eggs[i]!, pricePerTray: Math.round(prices[i]! * 100) / 100 })).sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
-        const linesUnchanged = curLines.length === newSorted.length && curLines.every((cl, i) => cl.sizeId === newSorted[i]!.sizeId && cl.eggs === newSorted[i]!.eggs && cl.pricePerTray === newSorted[i]!.pricePerTray)
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [cur] = await tx.select().from(schema.sales).where(eq(schema.sales.id, saleId))
+          if (!cur) throw new TmError('TM027', 'unknown sale')
+          if (cur.voidedAt !== null) throw new TmError('TM043', 'sale voided')
 
-        if (cur.orderId !== null) {
-          if (type !== cur.type || clientId !== cur.clientId || !linesUnchanged) {
-            throw new TmError('TM053', 'linked sale locked')
+          const curLines = await tx.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
+          curLines.sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
+          const newSorted = sizeIds.map((sid, i) => ({ sizeId: sid, eggs: eggs[i]!, pricePerTray: Math.round(prices[i]! * 100) / 100 })).sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
+          const linesUnchanged = curLines.length === newSorted.length && curLines.every((cl, i) => cl.sizeId === newSorted[i]!.sizeId && cl.eggs === newSorted[i]!.eggs && cl.pricePerTray === newSorted[i]!.pricePerTray)
+
+          if (cur.orderId !== null) {
+            if (type !== cur.type || clientId !== cur.clientId || !linesUnchanged) {
+              throw new TmError('TM053', 'linked sale locked')
+            }
+            if (saleDate === cur.saleDate) return { sale: await buildSaleJson(saleId, tx), changed: false }
+            if (saleDate > utcMaxDate()) throw new TmError('TM002', 'future date', { hint: 'sale_date' })
+            const [ord] = await tx.select().from(schema.orders).where(eq(schema.orders.id, cur.orderId))
+            if (ord && saleDate < ord.orderDate) throw new TmError('TM055', 'before order date', { hint: 'sale_date' })
+            if (version !== cur.version) throw new TmError('TM036', 'sale changed')
+
+            const now = new Date().toISOString()
+            await tx.update(schema.sales).set({ saleDate, version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
+            if (ord) {
+              await tx.update(schema.orders).set({ version: ord.version + 1, updatedAt: now }).where(eq(schema.orders.id, ord.id))
+            }
+            return { sale: await buildSaleJson(saleId, tx), changed: true }
           }
-          if (saleDate === cur.saleDate) return { sale: await buildSaleJson(saleId), changed: false }
+
+          await validateSaleLines(sizeIds, eggs, prices, curLines.map(l => l.sizeId), tx)
+          await validateSaleClient(type, clientId, cur.clientId, tx)
           if (saleDate > utcMaxDate()) throw new TmError('TM002', 'future date', { hint: 'sale_date' })
-          const [ord] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, cur.orderId))
-          if (ord && saleDate < ord.orderDate) throw new TmError('TM055', 'before order date', { hint: 'sale_date' })
+
+          if (cur.type === type && cur.clientId === clientId && cur.saleDate === saleDate && linesUnchanged) {
+            return { sale: await buildSaleJson(saleId, tx), changed: false }
+          }
           if (version !== cur.version) throw new TmError('TM036', 'sale changed')
 
-          const now = new Date().toISOString()
-          await drizzleDb.update(schema.sales).set({ saleDate, version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
-          if (ord) {
-            await drizzleDb.update(schema.orders).set({ version: ord.version + 1, updatedAt: now }).where(eq(schema.orders.id, ord.id))
+          const oldMap = new Map(curLines.map(l => [l.sizeId, l.eggs]))
+          const deltaIds: string[] = []
+          const deltaNeeded: number[] = []
+          for (const nl of newSorted) {
+            deltaIds.push(nl.sizeId)
+            deltaNeeded.push(nl.eggs - (oldMap.get(nl.sizeId) ?? 0))
           }
-          return { sale: await buildSaleJson(saleId), changed: true }
-        }
+          await checkSaleShortfall(deltaIds, deltaNeeded, confirmShortfall, tx)
 
-        await validateSaleLines(sizeIds, eggs, prices, curLines.map(l => l.sizeId))
-        await validateSaleClient(type, clientId, cur.clientId)
-        if (saleDate > utcMaxDate()) throw new TmError('TM002', 'future date', { hint: 'sale_date' })
-
-        if (cur.type === type && cur.clientId === clientId && cur.saleDate === saleDate && linesUnchanged) {
-          return { sale: await buildSaleJson(saleId), changed: false }
-        }
-        if (version !== cur.version) throw new TmError('TM036', 'sale changed')
-
-        const oldMap = new Map(curLines.map(l => [l.sizeId, l.eggs]))
-        const deltaIds: string[] = []
-        const deltaNeeded: number[] = []
-        for (const nl of newSorted) {
-          deltaIds.push(nl.sizeId)
-          deltaNeeded.push(nl.eggs - (oldMap.get(nl.sizeId) ?? 0))
-        }
-        await checkSaleShortfall(deltaIds, deltaNeeded, confirmShortfall)
-
-        const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
-        await drizzleDb.delete(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
-        const now = new Date().toISOString()
-        const eggsPerTray = getMeta().eggsPerTray
-        for (const nl of newSorted) {
-          const prevLine = oldLineMap.get(nl.sizeId)
-          const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
-            ? prevLine.lineTotal
-            : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
-          await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
-        }
-        await drizzleDb.update(schema.sales).set({ clientId, type, saleDate, version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
-        return { sale: await buildSaleJson(saleId), changed: true }
+          const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
+          await tx.delete(schema.saleLines).where(eq(schema.saleLines.saleId, saleId))
+          const now = new Date().toISOString()
+          const eggsPerTray = getMeta().eggsPerTray
+          for (const nl of newSorted) {
+            const prevLine = oldLineMap.get(nl.sizeId)
+            const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
+              ? prevLine.lineTotal
+              : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
+            await tx.insert(schema.saleLines).values({ saleId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
+          }
+          await tx.update(schema.sales).set({ clientId, type, saleDate, version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
+          return { sale: await buildSaleJson(saleId, tx), changed: true }
+        })
       }
 
       case 'void_sale': {
         const saleId = args.p_sale_id as string
         const version = args.p_version as number
         if (!saleId || version === null || version === undefined) throw new TmError('TM005', 'missing sale id or version')
-        const [cur] = await drizzleDb.select().from(schema.sales).where(eq(schema.sales.id, saleId))
-        if (!cur) throw new TmError('TM027', 'unknown sale')
-        if (cur.voidedAt !== null) {
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [cur] = await tx.select().from(schema.sales).where(eq(schema.sales.id, saleId))
+          if (!cur) throw new TmError('TM027', 'unknown sale')
+          if (cur.voidedAt !== null) {
+            return {
+              sale: await buildSaleJson(saleId, tx),
+              changed: false,
+              order: cur.orderId ? await buildOrderJson(cur.orderId, true, tx) : null,
+            }
+          }
+          if (version !== cur.version) throw new TmError('TM036', 'sale changed')
+          const now = new Date().toISOString()
+          await tx.update(schema.sales).set({ voidedAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
+          if (cur.orderId) {
+            const nextStatus = await computeOrderStatus(cur.orderId, tx)
+            const [ord] = await tx.select().from(schema.orders).where(eq(schema.orders.id, cur.orderId))
+            if (ord && nextStatus) {
+              await tx.update(schema.orders).set({ status: nextStatus, version: ord.version + 1, updatedAt: now }).where(eq(schema.orders.id, cur.orderId))
+            }
+          }
           return {
-            sale: await buildSaleJson(saleId),
-            changed: false,
-            order: cur.orderId ? await buildOrderJson(cur.orderId, true) : null,
+            sale: await buildSaleJson(saleId, tx),
+            changed: true,
+            order: cur.orderId ? await buildOrderJson(cur.orderId, true, tx) : null,
           }
-        }
-        if (version !== cur.version) throw new TmError('TM036', 'sale changed')
-        const now = new Date().toISOString()
-        await drizzleDb.update(schema.sales).set({ voidedAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.sales.id, saleId))
-        if (cur.orderId) {
-          const nextStatus = await computeOrderStatus(cur.orderId)
-          const [ord] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, cur.orderId))
-          if (ord && nextStatus) {
-            await drizzleDb.update(schema.orders).set({ status: nextStatus, version: ord.version + 1, updatedAt: now }).where(eq(schema.orders.id, cur.orderId))
-          }
-        }
-        return {
-          sale: await buildSaleJson(saleId),
-          changed: true,
-          order: cur.orderId ? await buildOrderJson(cur.orderId, true) : null,
-        }
+        })
       }
 
       case 'get_sale': {
         const saleId = args.p_sale_id as string
-        return { sale: await buildSaleJson(saleId) }
+        return { sale: await buildSaleJson(saleId, exec) }
       }
 
       case 'list_sales': {
-        const allSales = await drizzleDb.select().from(schema.sales).orderBy(desc(schema.sales.saleDate), desc(schema.sales.saleNumber))
+        const allSales = await exec.select().from(schema.sales).orderBy(desc(schema.sales.saleDate), desc(schema.sales.saleNumber))
         const hasAny = allSales.length > 0
         const from = args.p_from as string | undefined
         const to = args.p_to as string | undefined
@@ -1459,7 +1510,7 @@ export function createDrizzleBackedClient(
         const paged = matched.slice(offset, offset + limit)
         const sales = []
         for (const s of paged) {
-          const built = await buildSaleJson(s.id)
+          const built = await buildSaleJson(s.id, exec)
           if (built) sales.push(built)
         }
         return { hasAny, total: matched.length, sales }
@@ -1480,44 +1531,46 @@ export function createDrizzleBackedClient(
         const sortedTriples = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]!, price: prices[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
         const hash = sha256Hex(`order\u001F${clientId ?? ''}\u001F${orderDate}\u001F${wantedBy ?? ''}\u001F${sortedTriples.map(t => `${t.sid}:${t.eggs}:${t.price.toFixed(2)}`).join('\u001E')}`)
 
-        const [prev] = await drizzleDb.select().from(schema.orderSubmissions).where(eq(schema.orderSubmissions.id, subId))
-        if (prev) {
-          if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
-          return { order: await buildOrderJson(prev.orderId, true), replayed: true }
-        }
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [prev] = await tx.select().from(schema.orderSubmissions).where(eq(schema.orderSubmissions.id, subId))
+          if (prev) {
+            if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
+            return { order: await buildOrderJson(prev.orderId, true, tx), replayed: true }
+          }
 
-        await validateSaleLines(sizeIds, eggs, prices, [])
-        await validateSaleClient('delivery', clientId, null)
-        if (orderDate > utcMaxDate()) throw new TmError('TM002', 'order date future', { hint: 'order_date' })
-        if (wantedBy && wantedBy < orderDate) throw new TmError('TM055', 'wantedBy before orderDate', { hint: 'wanted_by' })
+          await validateSaleLines(sizeIds, eggs, prices, [], tx)
+          await validateSaleClient('delivery', clientId, null, tx)
+          if (orderDate > utcMaxDate()) throw new TmError('TM002', 'order date future', { hint: 'order_date' })
+          if (wantedBy && wantedBy < orderDate) throw new TmError('TM055', 'wantedBy before orderDate', { hint: 'wanted_by' })
 
-        const orderNumber = await getNextOrderNumber(explicitOrderNumber)
-        const now = new Date().toISOString()
-        const orderId = (args.p_order_id as string) || generateUuid()
-        const eggsPerTray = getMeta().eggsPerTray
+          const orderNumber = await getNextOrderNumber(explicitOrderNumber, tx)
+          const now = new Date().toISOString()
+          const orderId = (args.p_order_id as string) || generateUuid()
+          const eggsPerTray = getMeta().eggsPerTray
 
-        await drizzleDb.insert(schema.orders).values({
-          id: orderId,
-          orderNumber,
-          clientId,
-          orderDate,
-          wantedBy,
-          status: 'requested',
-          cancelledAt: null,
-          closedShortAt: null,
-          convertedFromSaleNumber: null,
-          version: 1,
-          createdAt: now,
-          updatedAt: now,
+          await tx.insert(schema.orders).values({
+            id: orderId,
+            orderNumber,
+            clientId,
+            orderDate,
+            wantedBy,
+            status: 'requested',
+            cancelledAt: null,
+            closedShortAt: null,
+            convertedFromSaleNumber: null,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          })
+
+          for (let i = 0; i < sizeIds.length; i++) {
+            const p = Math.round(prices[i]! * 100) / 100
+            const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
+            await tx.insert(schema.orderLines).values({ orderId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
+          }
+          await tx.insert(schema.orderSubmissions).values({ id: subId, orderId, payloadHash: hash, createdAt: now, updatedAt: now })
+          return { order: await buildOrderJson(orderId, true, tx), replayed: false }
         })
-
-        for (let i = 0; i < sizeIds.length; i++) {
-          const p = Math.round(prices[i]! * 100) / 100
-          const lt = computeLineTotal(p, eggs[i]!, eggsPerTray)
-          await drizzleDb.insert(schema.orderLines).values({ orderId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: p, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
-        }
-        await drizzleDb.insert(schema.orderSubmissions).values({ id: subId, orderId, payloadHash: hash, createdAt: now, updatedAt: now })
-        return { order: await buildOrderJson(orderId, true), replayed: false }
       }
 
       case 'update_order': {
@@ -1532,106 +1585,111 @@ export function createDrizzleBackedClient(
 
         if (!orderId || version === null || version === undefined || !orderDate) throw new TmError('TM005', 'malformed update_order')
         assertValidLineInputs(sizeIds, eggs, prices)
-        const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
-        if (!cur) throw new TmError('TM044', 'unknown order')
-        if (cur.status === 'cancelled' || cur.status === 'fulfilled') {
-          throw new TmError('TM046', 'order closed', { hint: cur.status === 'cancelled' ? 'cancelled' : cur.closedShortAt ? 'closed_short' : 'fulfilled' })
-        }
 
-        const curLines = await drizzleDb.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
-        curLines.sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
-        await validateSaleLines(sizeIds, eggs, prices, curLines.map(l => l.sizeId))
-        await validateSaleClient('delivery', clientId, cur.clientId)
-
-        if (orderDate > utcMaxDate()) throw new TmError('TM002', 'future orderDate', { hint: 'order_date' })
-        if (wantedBy && wantedBy < orderDate) throw new TmError('TM055', 'wantedBy before orderDate', { hint: 'wanted_by' })
-
-        const linkedSales = await drizzleDb.select().from(schema.sales).where(and(eq(schema.sales.orderId, orderId), isNull(schema.sales.voidedAt)))
-        const firstSaleDate = linkedSales.reduce<string | null>((min, s) => (min === null || s.saleDate < min ? s.saleDate : min), null)
-        if (firstSaleDate && orderDate > firstSaleDate) throw new TmError('TM055', 'orderDate after delivery', { hint: 'order_date' })
-
-        const newSorted = sizeIds.map((sid, i) => ({ sizeId: sid, eggs: eggs[i]!, pricePerTray: Math.round(prices[i]! * 100) / 100 })).sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
-        const linesUnchanged = curLines.length === newSorted.length && curLines.every((cl, i) => cl.sizeId === newSorted[i]!.sizeId && cl.eggs === newSorted[i]!.eggs && cl.pricePerTray === newSorted[i]!.pricePerTray)
-
-        if (cur.clientId === clientId && cur.orderDate === orderDate && cur.wantedBy === wantedBy && linesUnchanged) {
-          return { order: await buildOrderJson(orderId, true), changed: false }
-        }
-        if (version !== cur.version) throw new TmError('TM045', 'order changed')
-
-        const delivered = await getOrderDeliveredEggs(orderId)
-        if (delivered.size > 0) {
-          if (clientId !== cur.clientId) throw new TmError('TM051', 'client locked', { hint: 'client_locked' })
-          const newIdSet = new Set(sizeIds)
-          const removedDelivered = [...delivered.keys()].filter(sid => !newIdSet.has(sid))
-          if (removedDelivered.length > 0) {
-            throw new TmError('TM051', 'line locked', { hint: 'line_locked', details: JSON.stringify({ sizeIds: removedDelivered }) })
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [cur] = await tx.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+          if (!cur) throw new TmError('TM044', 'unknown order')
+          if (cur.status === 'cancelled' || cur.status === 'fulfilled') {
+            throw new TmError('TM046', 'order closed', { hint: cur.status === 'cancelled' ? 'cancelled' : cur.closedShortAt ? 'closed_short' : 'fulfilled' })
           }
-          const belowDelivered = newSorted.filter(nl => nl.eggs < (delivered.get(nl.sizeId) ?? 0)).map(nl => nl.sizeId)
-          if (belowDelivered.length > 0) {
-            throw new TmError('TM051', 'below delivered', { hint: 'below_delivered', details: JSON.stringify({ sizeIds: belowDelivered }) })
-          }
-        }
 
-        const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
-        await drizzleDb.delete(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
-        const now = new Date().toISOString()
-        const eggsPerTray = getMeta().eggsPerTray
-        for (const nl of newSorted) {
-          const prevLine = oldLineMap.get(nl.sizeId)
-          const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
-            ? prevLine.lineTotal
-            : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
-          await drizzleDb.insert(schema.orderLines).values({ orderId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
-        }
-        const nextStatus = (await computeOrderStatus(orderId)) ?? cur.status
-        await drizzleDb.update(schema.orders).set({ clientId, orderDate, wantedBy, status: nextStatus, version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
-        return { order: await buildOrderJson(orderId, true), changed: true }
+          const curLines = await tx.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+          curLines.sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
+          await validateSaleLines(sizeIds, eggs, prices, curLines.map(l => l.sizeId), tx)
+          await validateSaleClient('delivery', clientId, cur.clientId, tx)
+
+          if (orderDate > utcMaxDate()) throw new TmError('TM002', 'future orderDate', { hint: 'order_date' })
+          if (wantedBy && wantedBy < orderDate) throw new TmError('TM055', 'wantedBy before orderDate', { hint: 'wanted_by' })
+
+          const linkedSales = await tx.select().from(schema.sales).where(and(eq(schema.sales.orderId, orderId), isNull(schema.sales.voidedAt)))
+          const firstSaleDate = linkedSales.reduce<string | null>((min, s) => (min === null || s.saleDate < min ? s.saleDate : min), null)
+          if (firstSaleDate && orderDate > firstSaleDate) throw new TmError('TM055', 'orderDate after delivery', { hint: 'order_date' })
+
+          const newSorted = sizeIds.map((sid, i) => ({ sizeId: sid, eggs: eggs[i]!, pricePerTray: Math.round(prices[i]! * 100) / 100 })).sort((a, b) => (a.sizeId < b.sizeId ? -1 : 1))
+          const linesUnchanged = curLines.length === newSorted.length && curLines.every((cl, i) => cl.sizeId === newSorted[i]!.sizeId && cl.eggs === newSorted[i]!.eggs && cl.pricePerTray === newSorted[i]!.pricePerTray)
+
+          if (cur.clientId === clientId && cur.orderDate === orderDate && cur.wantedBy === wantedBy && linesUnchanged) {
+            return { order: await buildOrderJson(orderId, true, tx), changed: false }
+          }
+          if (version !== cur.version) throw new TmError('TM045', 'order changed')
+
+          const delivered = await getOrderDeliveredEggs(orderId, tx)
+          if (delivered.size > 0) {
+            if (clientId !== cur.clientId) throw new TmError('TM051', 'client locked', { hint: 'client_locked' })
+            const newIdSet = new Set(sizeIds)
+            const removedDelivered = [...delivered.keys()].filter(sid => !newIdSet.has(sid))
+            if (removedDelivered.length > 0) {
+              throw new TmError('TM051', 'line locked', { hint: 'line_locked', details: JSON.stringify({ sizeIds: removedDelivered }) })
+            }
+            const belowDelivered = newSorted.filter(nl => nl.eggs < (delivered.get(nl.sizeId) ?? 0)).map(nl => nl.sizeId)
+            if (belowDelivered.length > 0) {
+              throw new TmError('TM051', 'below delivered', { hint: 'below_delivered', details: JSON.stringify({ sizeIds: belowDelivered }) })
+            }
+          }
+
+          const oldLineMap = new Map(curLines.map(l => [l.sizeId, l]))
+          await tx.delete(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+          const now = new Date().toISOString()
+          const eggsPerTray = getMeta().eggsPerTray
+          for (const nl of newSorted) {
+            const prevLine = oldLineMap.get(nl.sizeId)
+            const lt = (prevLine && prevLine.eggs === nl.eggs && prevLine.pricePerTray === nl.pricePerTray)
+              ? prevLine.lineTotal
+              : computeLineTotal(nl.pricePerTray, nl.eggs, eggsPerTray)
+            await tx.insert(schema.orderLines).values({ orderId, sizeId: nl.sizeId, eggs: nl.eggs, pricePerTray: nl.pricePerTray, lineTotal: lt, droppedEggs: 0, createdAt: now, updatedAt: now })
+          }
+          const nextStatus = (await computeOrderStatus(orderId, tx)) ?? cur.status
+          await tx.update(schema.orders).set({ clientId, orderDate, wantedBy, status: nextStatus, version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
+          return { order: await buildOrderJson(orderId, true, tx), changed: true }
+        })
       }
 
       case 'set_order_status': {
         const orderId = args.p_order_id as string
         const status = args.p_status as 'requested' | 'confirmed' | 'ready'
         if (!orderId || !['requested', 'confirmed', 'ready'].includes(status)) throw new TmError('TM005', 'malformed status')
-        const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+        const [cur] = await exec.select().from(schema.orders).where(eq(schema.orders.id, orderId))
         if (!cur) throw new TmError('TM044', 'unknown order')
         if (cur.status === 'cancelled' || cur.status === 'fulfilled') throw new TmError('TM046', 'closed', { hint: cur.status })
         if (cur.status === 'partially_fulfilled') throw new TmError('TM049', 'has delivery')
-        if (cur.status === status) return { order: await buildOrderJson(orderId, true), changed: false }
-        await drizzleDb.update(schema.orders).set({ status, version: cur.version + 1, updatedAt: new Date().toISOString() }).where(eq(schema.orders.id, orderId))
-        return { order: await buildOrderJson(orderId, true), changed: true }
+        if (cur.status === status) return { order: await buildOrderJson(orderId, true, exec), changed: false }
+        await exec.update(schema.orders).set({ status, version: cur.version + 1, updatedAt: new Date().toISOString() }).where(eq(schema.orders.id, orderId))
+        return { order: await buildOrderJson(orderId, true, exec), changed: true }
       }
 
       case 'cancel_order': {
         const orderId = args.p_order_id as string
         if (!orderId) throw new TmError('TM005', 'order id required')
-        const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+        const [cur] = await exec.select().from(schema.orders).where(eq(schema.orders.id, orderId))
         if (!cur) throw new TmError('TM044', 'unknown order')
-        if (cur.status === 'cancelled') return { order: await buildOrderJson(orderId, true), changed: false }
+        if (cur.status === 'cancelled') return { order: await buildOrderJson(orderId, true, exec), changed: false }
         if (!['requested', 'confirmed', 'ready'].includes(cur.status)) throw new TmError('TM047', 'has delivery')
         const now = new Date().toISOString()
-        await drizzleDb.update(schema.orders).set({ status: 'cancelled', cancelledAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
-        return { order: await buildOrderJson(orderId, true), changed: true }
+        await exec.update(schema.orders).set({ status: 'cancelled', cancelledAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
+        return { order: await buildOrderJson(orderId, true, exec), changed: true }
       }
 
       case 'close_order': {
         const orderId = args.p_order_id as string
         const version = args.p_version as number
         if (!orderId || version === null || version === undefined) throw new TmError('TM005', 'missing order id or version')
-        const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
-        if (!cur) throw new TmError('TM044', 'unknown order')
-        if (cur.closedShortAt !== null) return { order: await buildOrderJson(orderId, true), changed: false }
-        if (cur.status !== 'partially_fulfilled') throw new TmError('TM048', 'not partial')
-        if (version !== cur.version) throw new TmError('TM045', 'order changed')
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [cur] = await tx.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+          if (!cur) throw new TmError('TM044', 'unknown order')
+          if (cur.closedShortAt !== null) return { order: await buildOrderJson(orderId, true, tx), changed: false }
+          if (cur.status !== 'partially_fulfilled') throw new TmError('TM048', 'not partial')
+          if (version !== cur.version) throw new TmError('TM045', 'order changed')
 
-        const oLines = await drizzleDb.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
-        const delivered = await getOrderDeliveredEggs(orderId)
-        const now = new Date().toISOString()
-        for (const l of oLines) {
-          const dropped = Math.max(l.eggs - (delivered.get(l.sizeId) ?? 0), 0)
-          await drizzleDb.update(schema.orderLines).set({ droppedEggs: dropped, updatedAt: now }).where(and(eq(schema.orderLines.orderId, orderId), eq(schema.orderLines.sizeId, l.sizeId)))
-        }
-        await drizzleDb.update(schema.orders).set({ status: 'fulfilled', closedShortAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
-        return { order: await buildOrderJson(orderId, true), changed: true }
+          const oLines = await tx.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+          const delivered = await getOrderDeliveredEggs(orderId, tx)
+          const now = new Date().toISOString()
+          for (const l of oLines) {
+            const dropped = Math.max(l.eggs - (delivered.get(l.sizeId) ?? 0), 0)
+            await tx.update(schema.orderLines).set({ droppedEggs: dropped, updatedAt: now }).where(and(eq(schema.orderLines.orderId, orderId), eq(schema.orderLines.sizeId, l.sizeId)))
+          }
+          await tx.update(schema.orders).set({ status: 'fulfilled', closedShortAt: todayUtcDate(), version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
+          return { order: await buildOrderJson(orderId, true, tx), changed: true }
+        })
       }
 
       case 'deliver_order': {
@@ -1658,64 +1716,66 @@ export function createDrizzleBackedClient(
         const sortedPairs = sizeIds.map((sid, i) => ({ sid, eggs: eggs[i]! })).sort((a, b) => (a.sid < b.sid ? -1 : 1))
         const hash = sha256Hex(`deliver\u001F${orderId}\u001F${deliveredDate}\u001F${sortedPairs.map(p => `${p.sid}:${p.eggs}`).join('\u001E')}`)
 
-        const [prev] = await drizzleDb.select().from(schema.saleSubmissions).where(eq(schema.saleSubmissions.id, subId))
-        if (prev) {
-          if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
-          return {
-            order: await buildOrderJson(orderId, true),
-            sale: await buildSaleJson(prev.saleId),
-            replayed: true,
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [prev] = await tx.select().from(schema.saleSubmissions).where(eq(schema.saleSubmissions.id, subId))
+          if (prev) {
+            if (prev.payloadHash !== hash) throw new TmError('TM038', 'submission reused')
+            return {
+              order: await buildOrderJson(orderId, true, tx),
+              sale: await buildSaleJson(prev.saleId, tx),
+              replayed: true,
+            }
           }
-        }
 
-        const [cur] = await drizzleDb.select().from(schema.orders).where(eq(schema.orders.id, orderId))
-        if (!cur) throw new TmError('TM044', 'unknown order')
-        if (cur.status === 'cancelled' || cur.status === 'fulfilled') throw new TmError('TM046', 'closed')
-        if (deliveredDate > utcMaxDate()) throw new TmError('TM002', 'future deliveredDate', { hint: 'delivered_date' })
-        if (deliveredDate < cur.orderDate) throw new TmError('TM055', 'before orderDate', { hint: 'delivered_date' })
-        if (sizeIds.length === 0) throw new TmError('TM052', 'empty delivery', { hint: 'empty' })
-        if (eggs.some(e => e < 1 || e > 100_000)) throw new TmError('TM030', 'eggs out of range')
-        if (new Set(sizeIds).size !== sizeIds.length) throw new TmError('TM029', 'duplicate size')
+          const [cur] = await tx.select().from(schema.orders).where(eq(schema.orders.id, orderId))
+          if (!cur) throw new TmError('TM044', 'unknown order')
+          if (cur.status === 'cancelled' || cur.status === 'fulfilled') throw new TmError('TM046', 'closed')
+          if (deliveredDate > utcMaxDate()) throw new TmError('TM002', 'future deliveredDate', { hint: 'delivered_date' })
+          if (deliveredDate < cur.orderDate) throw new TmError('TM055', 'before orderDate', { hint: 'delivered_date' })
+          if (sizeIds.length === 0) throw new TmError('TM052', 'empty delivery', { hint: 'empty' })
+          if (eggs.some(e => e < 1 || e > 100_000)) throw new TmError('TM030', 'eggs out of range')
+          if (new Set(sizeIds).size !== sizeIds.length) throw new TmError('TM029', 'duplicate size')
 
-        const oLines = await drizzleDb.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
-        const oLineMap = new Map(oLines.map(l => [l.sizeId, l]))
-        const delivered = await getOrderDeliveredEggs(orderId)
+          const oLines = await tx.select().from(schema.orderLines).where(eq(schema.orderLines.orderId, orderId))
+          const oLineMap = new Map(oLines.map(l => [l.sizeId, l]))
+          const delivered = await getOrderDeliveredEggs(orderId, tx)
 
-        for (let i = 0; i < sizeIds.length; i++) {
-          const ol = oLineMap.get(sizeIds[i]!)
-          if (!ol) throw new TmError('TM052', 'not on order', { hint: 'not_on_order' })
-          const rem = ol.eggs - (delivered.get(ol.sizeId) ?? 0)
-          if (eggs[i]! > rem) throw new TmError('TM050', 'over delivery')
-        }
+          for (let i = 0; i < sizeIds.length; i++) {
+            const ol = oLineMap.get(sizeIds[i]!)
+            if (!ol) throw new TmError('TM052', 'not on order', { hint: 'not_on_order' })
+            const rem = ol.eggs - (delivered.get(ol.sizeId) ?? 0)
+            if (eggs[i]! > rem) throw new TmError('TM050', 'over delivery')
+          }
 
-        await checkSaleShortfall(sizeIds, eggs, confirmShortfall)
+          await checkSaleShortfall(sizeIds, eggs, confirmShortfall, tx)
 
-        const saleNumber = await getNextSaleNumber(explicitSaleNumber)
-        const now = new Date().toISOString()
-        const saleId = (args.p_sale_id as string) || generateUuid()
+          const saleNumber = await getNextSaleNumber(explicitSaleNumber, tx)
+          const now = new Date().toISOString()
+          const saleId = (args.p_sale_id as string) || generateUuid()
 
-        const eggsPerTray = getMeta().eggsPerTray
-        await drizzleDb.insert(schema.sales).values({ id: saleId, saleNumber, clientId: cur.clientId, type: 'delivery', saleDate: deliveredDate, orderId, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
-        for (let i = 0; i < sizeIds.length; i++) {
-          const ol = oLineMap.get(sizeIds[i]!)!
-          const lt = computeLineTotal(ol.pricePerTray, eggs[i]!, eggsPerTray)
-          await drizzleDb.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: ol.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
-        }
-        await drizzleDb.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
+          const eggsPerTray = getMeta().eggsPerTray
+          await tx.insert(schema.sales).values({ id: saleId, saleNumber, clientId: cur.clientId, type: 'delivery', saleDate: deliveredDate, orderId, version: 1, voidedAt: null, createdAt: now, updatedAt: now })
+          for (let i = 0; i < sizeIds.length; i++) {
+            const ol = oLineMap.get(sizeIds[i]!)!
+            const lt = computeLineTotal(ol.pricePerTray, eggs[i]!, eggsPerTray)
+            await tx.insert(schema.saleLines).values({ saleId, sizeId: sizeIds[i]!, eggs: eggs[i]!, pricePerTray: ol.pricePerTray, lineTotal: lt, createdAt: now, updatedAt: now })
+          }
+          await tx.insert(schema.saleSubmissions).values({ id: subId, saleId, payloadHash: hash, createdAt: now, updatedAt: now })
 
-        const nextStatus = (await computeOrderStatus(orderId)) ?? cur.status
-        await drizzleDb.update(schema.orders).set({ status: nextStatus, version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
+          const nextStatus = (await computeOrderStatus(orderId, tx)) ?? cur.status
+          await tx.update(schema.orders).set({ status: nextStatus, version: cur.version + 1, updatedAt: now }).where(eq(schema.orders.id, orderId))
 
-        return {
-          order: await buildOrderJson(orderId, true),
-          sale: await buildSaleJson(saleId),
-          replayed: false,
-        }
+          return {
+            order: await buildOrderJson(orderId, true, tx),
+            sale: await buildSaleJson(saleId, tx),
+            replayed: false,
+          }
+        })
       }
 
       case 'get_order': {
         const orderId = args.p_order_id as string
-        return { order: await buildOrderJson(orderId, true) }
+        return { order: await buildOrderJson(orderId, true, exec) }
       }
 
       case 'list_orders': {
@@ -1727,7 +1787,7 @@ export function createDrizzleBackedClient(
         const limit = (args.p_limit as number | undefined) ?? 25
         const offset = (args.p_offset as number | undefined) ?? 0
 
-        const allOrders = await drizzleDb.select().from(schema.orders)
+        const allOrders = await exec.select().from(schema.orders)
         const hasAny = allOrders.length > 0
         const matched = allOrders.filter((o) => {
           if (view === 'open' && !['requested', 'confirmed', 'ready', 'partially_fulfilled'].includes(o.status)) return false
@@ -1757,20 +1817,20 @@ export function createDrizzleBackedClient(
         }
 
         const paged = view === 'open' ? matched : matched.slice(offset, offset + limit)
-        const orders = await buildOrdersJsonBatch(paged)
+        const orders = await buildOrdersJsonBatch(paged, exec)
         return { hasAny, total: matched.length, orders }
       }
 
       case 'sync_export_snapshot': {
         const meta = getMeta()
-        const [farmRow] = await drizzleDb.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
+        const [farmRow] = await exec.select().from(schema.farmSettings).where(eq(schema.farmSettings.id, 'default'))
         const farmSettings = {
           name: farmRow?.farmName ?? meta.name,
           eggsPerTray: farmRow?.eggsPerTray ? Number(farmRow.eggsPerTray) : meta.eggsPerTray,
           currency: farmRow?.currency ?? meta.currency,
         }
 
-        const sizeRows = await drizzleDb.select().from(schema.sizes).orderBy(asc(schema.sizes.sortOrder))
+        const sizeRows = await exec.select().from(schema.sizes).orderBy(asc(schema.sizes.sortOrder))
         const sizes = sizeRows.map(s => ({
           id: s.id,
           name: s.name,
@@ -1780,7 +1840,7 @@ export function createDrizzleBackedClient(
           defaultPrice: s.defaultPrice !== null && s.defaultPrice !== undefined ? Number(s.defaultPrice) : null,
         }))
 
-        const clientRows = await drizzleDb.select().from(schema.clients).orderBy(asc(schema.clients.name))
+        const clientRows = await exec.select().from(schema.clients).orderBy(asc(schema.clients.name))
         const clients = clientRows.map(c => ({
           id: c.id,
           name: c.name,
@@ -1790,7 +1850,7 @@ export function createDrizzleBackedClient(
           version: c.version ?? 1,
         }))
 
-        const prodRows = await drizzleDb.select().from(schema.production).orderBy(desc(schema.production.producedOn))
+        const prodRows = await exec.select().from(schema.production).orderBy(desc(schema.production.producedOn))
         const production = prodRows.map(p => ({
           id: p.id,
           producedOn: p.producedOn,
@@ -1799,14 +1859,14 @@ export function createDrizzleBackedClient(
           eggs: p.eggs,
         }))
 
-        const prodSubRows = await drizzleDb.select().from(schema.productionSubmissions)
+        const prodSubRows = await exec.select().from(schema.productionSubmissions)
         const productionSubmissions = prodSubRows.map(ps => ({
           id: ps.id,
           producedOn: ps.producedOn,
           hadBefore: Boolean(ps.hadBefore),
         }))
 
-        const orderRows = await drizzleDb.select().from(schema.orders).orderBy(desc(schema.orders.orderDate))
+        const orderRows = await exec.select().from(schema.orders).orderBy(desc(schema.orders.orderDate))
         const orders = orderRows.map(o => ({
           id: o.id,
           orderNumber: o.orderNumber,
@@ -1820,7 +1880,7 @@ export function createDrizzleBackedClient(
           version: o.version ?? 1,
         }))
 
-        const orderLineRows = await drizzleDb.select().from(schema.orderLines)
+        const orderLineRows = await exec.select().from(schema.orderLines)
         const orderLines = orderLineRows.map(ol => ({
           orderId: ol.orderId,
           sizeId: ol.sizeId,
@@ -1830,7 +1890,7 @@ export function createDrizzleBackedClient(
           droppedEggs: ol.droppedEggs ?? 0,
         }))
 
-        const saleRows = await drizzleDb.select().from(schema.sales).orderBy(desc(schema.sales.saleDate))
+        const saleRows = await exec.select().from(schema.sales).orderBy(desc(schema.sales.saleDate))
         const sales = saleRows.map(s => ({
           id: s.id,
           saleNumber: s.saleNumber,
@@ -1843,7 +1903,7 @@ export function createDrizzleBackedClient(
           voidedAt: s.voidedAt ?? null,
         }))
 
-        const saleLineRows = await drizzleDb.select().from(schema.saleLines)
+        const saleLineRows = await exec.select().from(schema.saleLines)
         const saleLines = saleLineRows.map(sl => ({
           saleId: sl.saleId,
           sizeId: sl.sizeId,
@@ -1852,13 +1912,13 @@ export function createDrizzleBackedClient(
           lineTotal: Number(sl.lineTotal),
         }))
 
-        const counterRows = await drizzleDb.select().from(schema.localCounters)
+        const counterRows = await exec.select().from(schema.localCounters)
         const localCounters = counterRows.map(lc => ({
           id: lc.id,
           nextNumber: lc.nextNumber,
         }))
 
-        const [lastLog] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
+        const [lastLog] = await exec.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
         const latestVersion = lastLog?.version ?? 0
 
         const snapshot = {
@@ -1885,7 +1945,7 @@ export function createDrizzleBackedClient(
         const deviceId = snap.deviceId ?? 'D1'
         const meta = getMeta()
 
-        const baseVersion = await drizzleDb.transaction(async (tx) => {
+        const baseVersion = await withTx(exec, inTransaction, async (tx) => {
           // Guard against overwriting an already-populated cloud tenant
           if (!allowOverwrite) {
             const [logCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.changeLog)
@@ -2230,47 +2290,52 @@ export function createDrizzleBackedClient(
         const deviceId = args.p_device_id as string
         const mutations = (args.p_mutations as any[]) ?? []
         const results: Array<{ id: string, status: 'applied' | 'conflict_lww' | 'rejected', version: number, error?: string, code?: string, reason?: string | null }> = []
-        const [latestLog] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
+        const [latestLog] = await exec.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
         let curVersion = latestLog?.version ?? 0
 
         for (const m of mutations) {
           const mutDeviceId = typeof m.deviceId === 'string' && m.deviceId.trim() ? m.deviceId.trim() : deviceId
           try {
-            // LWW check for Intent Edits
-            const lww = await checkLwwConflict(drizzleDb, m.type, m.payload, m.occurredAt)
-            if (lww.conflict) {
-              results.push({ id: m.id, status: 'conflict_lww', version: curVersion })
-              continue
-            }
+            const outcome = await withTx(exec, inTransaction, async (tx) => {
+              // LWW check for Intent Edits
+              const lww = await checkLwwConflict(tx, m.type, m.payload, m.occurredAt)
+              if (lww.conflict) {
+                return { status: 'conflict_lww' as const, version: curVersion }
+              }
 
-            // Execute domain RPC with normalized parameters
-            const rpcArgs = normalizeMutationForRpc(m.type, m.payload)
-            if (lww.existingVersion !== undefined) {
-              rpcArgs.p_version = lww.existingVersion
-            }
-            const rpcResult = await dispatchRpc(m.type, rpcArgs) as any
+              // Execute domain RPC with normalized parameters inside the same transaction
+              const rpcArgs = normalizeMutationForRpc(m.type, m.payload)
+              if (lww.existingVersion !== undefined) {
+                rpcArgs.p_version = lww.existingVersion
+              }
+              const rpcResult = await dispatchRpc(m.type, rpcArgs, tx) as any
 
-            const entry = await buildChangeLogEntry(drizzleDb, m, rpcArgs, rpcResult)
+              const entry = await buildChangeLogEntry(tx, m, rpcArgs, rpcResult)
 
-            // Append canonical entry to change_log
-            await drizzleDb.insert(schema.changeLog).values({
-              entityType: entry.entityType,
-              entityId: entry.entityId,
-              action: entry.action,
-              deviceId: mutDeviceId,
-              occurredAt: m.occurredAt,
-              data: JSON.stringify(entry.logPayload),
+              // Append canonical entry to change_log
+              await tx.insert(schema.changeLog).values({
+                entityType: entry.entityType,
+                entityId: entry.entityId,
+                action: entry.action,
+                deviceId: mutDeviceId,
+                occurredAt: m.occurredAt,
+                data: JSON.stringify(entry.logPayload),
+              })
+
+              const [newLog] = await tx.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
+              const nextVersion = newLog?.version ?? (curVersion + 1)
+
+              await resolvePriorSyncRejection(tx, m.id)
+
+              return { status: 'applied' as const, version: nextVersion }
             })
 
-            const [newLog] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
-            curVersion = newLog?.version ?? (curVersion + 1)
-            results.push({ id: m.id, status: 'applied', version: curVersion })
-
-            await resolvePriorSyncRejection(drizzleDb, m.id)
+            curVersion = outcome.version
+            results.push({ id: m.id, status: outcome.status, version: outcome.version })
           }
           catch (err: any) {
             const sanitized = sanitizeSyncRejection(m, err)
-            await recordSyncRejection(drizzleDb, m, mutDeviceId, sanitized)
+            await recordSyncRejection(exec, m, mutDeviceId, sanitized)
 
             results.push({
               id: m.id,
@@ -2296,7 +2361,7 @@ export function createDrizzleBackedClient(
           conditions.push(ne(schema.changeLog.deviceId, excludeDeviceId))
         }
 
-        const rows = await drizzleDb
+        const rows = await exec
           .select()
           .from(schema.changeLog)
           .where(and(...conditions))
@@ -2314,7 +2379,7 @@ export function createDrizzleBackedClient(
           data: JSON.parse(r.data),
         }))
 
-        const [latestRow] = await drizzleDb.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
+        const [latestRow] = await exec.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
         const latestVersion = latestRow?.version ?? 0
 
         return { changes, latestVersion, hasMore }

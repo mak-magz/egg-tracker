@@ -253,6 +253,7 @@ export const outboxMutations = sqliteTable(
 export const syncState = sqliteTable('sync_state', {
   id: text('id').primaryKey().default('default'),
   tenantId: text('tenant_id'),
+  ownerUid: text('owner_uid'),
   cloudUrl: text('cloud_url'),
   cloudToken: text('cloud_token'),
   lastPulledVersion: integer('last_pulled_version').notNull().default(0),

@@ -12,7 +12,7 @@ import { isServerlessEnv } from '../utils/env'
 export type ControlDrizzleDb = LibSQLDatabase<typeof controlSchema>
 export type TenantDrizzleDb = LibSQLDatabase<typeof tenantSchema>
 
-export const TENANT_SCHEMA_USER_VERSION = 3
+export const TENANT_SCHEMA_USER_VERSION = 4
 
 let controlDbInstance: ControlDrizzleDb | null = null
 let controlDbUrlCached: string | null = null
@@ -265,6 +265,7 @@ async function writeTenantSchemaVersion(client: LibSqlClient, version: number, n
  * v0 -> v1 (Baseline Core DDL & seeds)
  * v1 -> v2 (sizes.default_price & farm_settings.tier)
  * v2 -> v3 (sync_rejections, sync_state.needs_reconcile, outbox_status_idx)
+ * v3 -> v4 (sync_state.owner_uid)
  */
 export async function migrateTenantDatabase(client: LibSqlClient): Promise<void> {
   const { metaVersion, pragmaVersion } = await readSchemaVersions(client)
@@ -439,6 +440,7 @@ export async function migrateTenantDatabase(client: LibSqlClient): Promise<void>
       `CREATE TABLE IF NOT EXISTS sync_state (
         id TEXT PRIMARY KEY DEFAULT 'default',
         tenant_id TEXT,
+        owner_uid TEXT,
         cloud_url TEXT,
         cloud_token TEXT,
         last_pulled_version INTEGER NOT NULL DEFAULT 0,
@@ -552,6 +554,21 @@ export async function migrateTenantDatabase(client: LibSqlClient): Promise<void>
     if (!hasNeedsReconcile) {
       try {
         await client.execute('ALTER TABLE sync_state ADD COLUMN needs_reconcile INTEGER NOT NULL DEFAULT 0')
+      }
+      catch {
+        // Column already exists
+      }
+    }
+
+    await writeTenantSchemaVersion(client, 3, now)
+  }
+
+  if (currentVersion < 4) {
+    const syncStateInfo = await client.execute('PRAGMA table_info(sync_state)')
+    const hasOwnerUid = syncStateInfo.rows.some(r => String(r.name) === 'owner_uid')
+    if (!hasOwnerUid) {
+      try {
+        await client.execute('ALTER TABLE sync_state ADD COLUMN owner_uid TEXT')
       }
       catch {
         // Column already exists
