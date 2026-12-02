@@ -33,6 +33,7 @@ const config: StorybookConfig = {
     '@storybook/addon-docs',
     '@storybook/addon-mcp',
     '@chromatic-com/storybook',
+    '@storybook/addon-vitest',
   ],
   framework: {
     name: '@storybook-vue/nuxt',
@@ -87,6 +88,12 @@ const config: StorybookConfig = {
         if (normalizedId.endsWith('/app/plugins/sync.client.ts') || normalizedId.endsWith('/app/plugins/auth-session.client.ts')) {
           return {
             code: 'export default defineNuxtPlugin(() => {})',
+            map: null,
+          }
+        }
+        if (normalizedId.endsWith('/nuxt/dist/app/plugins/island-link-navigation.client.js')) {
+          return {
+            code: `import { defineNuxtPlugin } from '../nuxt.js'\nexport default defineNuxtPlugin(() => {})`,
             map: null,
           }
         }
