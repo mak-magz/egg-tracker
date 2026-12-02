@@ -32,6 +32,7 @@ const config: StorybookConfig = {
   addons: [
     '@storybook/addon-docs',
     '@storybook/addon-mcp',
+    '@chromatic-com/storybook',
   ],
   framework: {
     name: '@storybook-vue/nuxt',
