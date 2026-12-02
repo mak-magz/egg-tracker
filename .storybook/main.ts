@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, extname, resolve, sep } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
 import type { StorybookConfig } from '@storybook-vue/nuxt'
 import type { PluginOption } from 'vite'
 
@@ -33,9 +32,6 @@ const config: StorybookConfig = {
   addons: [
     '@storybook/addon-docs',
     '@storybook/addon-mcp',
-    // @storybook-vue/nuxt 10.0.4 delegates viteFinal to @storybook/vue3-vite/preset
-    // but does not re-export its docgen-server preset hooks required for componentsManifest.
-    fileURLToPath(new URL('./docgen-preset.ts', import.meta.url)),
   ],
   framework: {
     name: '@storybook-vue/nuxt',
@@ -48,7 +44,7 @@ const config: StorybookConfig = {
   },
   features: {
     componentsManifest: true,
-    experimentalDocgenServer: true,
+    docgenServer: true,
   },
   viteFinal(viteConfig) {
     // @nuxt/fonts' nuxt-fonts-public-assets middleware passes `{ path: req.url }` without `node.res`
