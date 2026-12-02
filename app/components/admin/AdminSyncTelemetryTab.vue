@@ -109,96 +109,171 @@ function healthColor(h: string) {
       </p>
     </div>
 
-    <!-- Table -->
-    <div
-      v-else-if="admin.syncTelemetry.value.length > 0"
-      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
-      :class="{ 'opacity-60 pointer-events-none': admin.syncLoading.value }"
-    >
-      <table class="w-full text-left text-sm">
-        <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
-          <tr>
-            <th class="px-4 py-3">
-              Farm Name
-            </th>
-            <th class="px-4 py-3">
-              CDC Version
-            </th>
-            <th class="px-4 py-3">
-              Active Devices
-            </th>
-            <th class="px-4 py-3">
-              Last Push
-            </th>
-            <th class="px-4 py-3">
-              Health
-            </th>
-            <th class="px-4 py-3 text-right">
-              Inspector
-            </th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-default">
-          <tr
-            v-for="item in admin.syncTelemetry.value"
-            :key="item.tenantId"
-            class="hover:bg-muted/10 transition-colors cursor-pointer"
-            @click="openInspector(item)"
-          >
-            <td class="px-4 py-3 font-semibold text-highlighted">
-              {{ item.farmName }}
-            </td>
-            <td class="px-4 py-3 font-mono text-xs text-muted">
-              v{{ item.changeLogVersion }}
-            </td>
-            <td class="px-4 py-3 text-xs text-muted">
-              {{ item.activeDevices30d }} {{ item.activeDevices30d === 1 ? 'device' : 'devices' }}
-            </td>
-            <td class="px-4 py-3 text-xs text-muted">
-              <span v-if="item.lastPush">
-                {{ new Date(item.lastPush.timestamp).toLocaleTimeString() }} ({{ item.lastPush.deviceId }})
+    <!-- Telemetry: Mobile Cards (< md) + Desktop Table (md+) -->
+    <div v-else-if="admin.syncTelemetry.value.length > 0">
+      <div
+        class="md:hidden space-y-3 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.syncLoading.value }"
+      >
+        <div
+          v-for="item in admin.syncTelemetry.value"
+          :key="item.tenantId"
+          class="rounded-2xl border border-default bg-elevated/40 p-4 space-y-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="font-semibold text-sm text-highlighted truncate">
+                {{ item.farmName }}
+              </p>
+              <p class="font-mono text-xs text-muted mt-0.5">
+                CDC v{{ item.changeLogVersion }}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+              <UBadge
+                :color="healthColor(item.health)"
+                variant="subtle"
+                size="xs"
+              >
+                ● {{ item.health }}
+              </UBadge>
+              <UBadge
+                v-if="item.unresolvedRejectionCount > 0"
+                color="warning"
+                variant="soft"
+                size="xs"
+              >
+                {{ item.unresolvedRejectionCount }} rejected
+              </UBadge>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-default/60">
+            <div>
+              <span class="text-muted block">Active Devices</span>
+              <span class="font-medium text-highlighted">
+                {{ item.activeDevices30d }} {{ item.activeDevices30d === 1 ? 'device' : 'devices' }}
+              </span>
+            </div>
+            <div>
+              <span class="text-muted block">Last Push</span>
+              <span
+                v-if="item.lastPush"
+                class="font-medium text-highlighted"
+              >
+                {{ new Date(item.lastPush.timestamp).toLocaleTimeString() }}
               </span>
               <span
                 v-else
                 class="text-muted/60"
               >Never</span>
-            </td>
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-1.5">
-                <UBadge
-                  :color="healthColor(item.health)"
-                  variant="subtle"
-                  size="xs"
-                >
-                  ● {{ item.health }}
-                </UBadge>
-                <UBadge
-                  v-if="item.unresolvedRejectionCount > 0"
-                  color="warning"
-                  variant="soft"
-                  size="xs"
-                >
-                  {{ item.unresolvedRejectionCount }} rejected
-                </UBadge>
-              </div>
-            </td>
-            <td
-              class="px-4 py-3 text-right"
-              @click.stop
+            </div>
+          </div>
+
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="sm"
+            block
+            icon="i-lucide-search"
+            label="Drill Down"
+            class="min-h-11 justify-center"
+            @click="openInspector(item)"
+          />
+        </div>
+      </div>
+
+      <div
+        class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.syncLoading.value }"
+      >
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
+            <tr>
+              <th class="px-4 py-3">
+                Farm Name
+              </th>
+              <th class="px-4 py-3">
+                CDC Version
+              </th>
+              <th class="px-4 py-3">
+                Active Devices
+              </th>
+              <th class="px-4 py-3">
+                Last Push
+              </th>
+              <th class="px-4 py-3">
+                Health
+              </th>
+              <th class="px-4 py-3 text-right">
+                Inspector
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr
+              v-for="item in admin.syncTelemetry.value"
+              :key="item.tenantId"
+              class="hover:bg-muted/10 transition-colors"
             >
-              <UButton
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                icon="i-lucide-search"
-                label="Drill Down"
-                class="min-h-11 md:min-h-7"
-                @click="openInspector(item)"
-              />
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              <td class="px-4 py-3 font-semibold text-highlighted">
+                <button
+                  type="button"
+                  class="text-left font-semibold text-highlighted hover:text-primary hover:underline cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-primary"
+                  @click="openInspector(item)"
+                >
+                  {{ item.farmName }}
+                </button>
+              </td>
+              <td class="px-4 py-3 font-mono text-xs text-muted">
+                v{{ item.changeLogVersion }}
+              </td>
+              <td class="px-4 py-3 text-xs text-muted">
+                {{ item.activeDevices30d }} {{ item.activeDevices30d === 1 ? 'device' : 'devices' }}
+              </td>
+              <td class="px-4 py-3 text-xs text-muted">
+                <span v-if="item.lastPush">
+                  {{ new Date(item.lastPush.timestamp).toLocaleTimeString() }} ({{ item.lastPush.deviceId }})
+                </span>
+                <span
+                  v-else
+                  class="text-muted/60"
+                >Never</span>
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-1.5">
+                  <UBadge
+                    :color="healthColor(item.health)"
+                    variant="subtle"
+                    size="xs"
+                  >
+                    ● {{ item.health }}
+                  </UBadge>
+                  <UBadge
+                    v-if="item.unresolvedRejectionCount > 0"
+                    color="warning"
+                    variant="soft"
+                    size="xs"
+                  >
+                    {{ item.unresolvedRejectionCount }} rejected
+                  </UBadge>
+                </div>
+              </td>
+              <td class="px-4 py-3 text-right">
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-search"
+                  label="Drill Down"
+                  class="min-h-11 md:min-h-7"
+                  @click="openInspector(item)"
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <AdminTablePagination

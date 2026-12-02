@@ -186,6 +186,7 @@ async function handleLogin() {
           <!-- Error Alert Banner -->
           <div
             v-if="errorMessage"
+            role="alert"
             class="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-sm flex items-start gap-3"
           >
             <UIcon
@@ -204,15 +205,19 @@ async function handleLogin() {
             @submit.prevent="handleLogin"
           >
             <div>
-              <label class="block text-xs font-semibold text-zinc-300 mb-1.5 uppercase tracking-wider">Operator Email</label>
+              <label
+                for="admin-login-email"
+                class="block text-xs font-semibold text-zinc-300 mb-1.5 uppercase tracking-wider"
+              >Operator Email</label>
               <div class="relative">
                 <input
+                  id="admin-login-email"
                   v-model="email"
                   type="email"
                   required
                   autocomplete="username"
                   autofocus
-                  class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition"
+                  class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 pr-11 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition"
                   placeholder="operator@tamago.farm"
                 >
                 <div class="absolute right-3 top-2.5 text-zinc-500 pointer-events-none">
@@ -226,21 +231,27 @@ async function handleLogin() {
 
             <div>
               <div class="flex items-center justify-between mb-1.5">
-                <label class="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">Password</label>
+                <label
+                  for="admin-login-password"
+                  class="block text-xs font-semibold text-zinc-300 uppercase tracking-wider"
+                >Password</label>
                 <span class="text-[11px] text-zinc-500">Operator credentials</span>
               </div>
               <div class="relative">
                 <input
+                  id="admin-login-password"
                   v-model="password"
                   :type="showPassword ? 'text' : 'password'"
                   required
                   autocomplete="current-password"
-                  class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition"
+                  class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 pr-12 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition"
                   placeholder="••••••••••••"
                 >
                 <button
                   type="button"
-                  class="absolute right-3 top-2.5 text-zinc-500 hover:text-zinc-300 transition"
+                  :aria-label="showPassword ? 'Hide password' : 'Show password'"
+                  :aria-pressed="showPassword"
+                  class="absolute right-1 top-1/2 -translate-y-1/2 min-h-11 min-w-11 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-300 transition focus-visible:outline-2 focus-visible:outline-amber-500"
                   @click="showPassword = !showPassword"
                 >
                   <UIcon

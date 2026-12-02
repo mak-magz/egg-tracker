@@ -32,9 +32,19 @@ onMounted(() => {
     <AdminAccessDenied v-if="admin.accessDenied.value" />
 
     <template v-else>
+      <a
+        href="#main-content"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-xl focus:bg-default focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-highlighted focus:shadow-lg focus:ring-2 focus:ring-primary"
+      >
+        Skip to content
+      </a>
       <AdminNavShell v-model:tab="currentTab" />
 
-      <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main
+        id="main-content"
+        tabindex="-1"
+        class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 focus:outline-none"
+      >
         <AdminOverviewTab v-if="currentTab === 'overview'" />
         <AdminTenantsTab v-else-if="currentTab === 'tenants'" />
         <AdminUsersTab v-else-if="currentTab === 'users'" />

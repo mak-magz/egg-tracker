@@ -40,22 +40,23 @@ const tabs = computed(() => [
 <template>
   <header class="border-b border-default bg-elevated/40 backdrop-blur-md sticky top-0 z-30">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between h-16">
-        <div class="flex items-center gap-3">
+      <div class="flex items-center justify-between h-16 gap-2">
+        <div class="flex items-center gap-2 sm:gap-3 min-w-0">
           <NuxtLink
             to="/admin"
-            class="flex items-center gap-2 group"
+            class="flex items-center gap-2 group min-w-0"
           >
-            <span class="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20 font-bold select-none">
+            <span class="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20 font-bold select-none">
               🍳
             </span>
-            <div class="flex flex-col">
-              <span class="font-bold text-highlighted tracking-tight text-base sm:text-lg flex items-center gap-2">
-                Tamago Control Plane
+            <div class="flex flex-col min-w-0">
+              <span class="font-bold text-highlighted tracking-tight text-sm sm:text-lg flex items-center gap-1.5 sm:gap-2 min-w-0">
+                <span class="truncate">Tamago Control Plane</span>
                 <UBadge
                   :color="admin.metrics.value?.turso.isLocalDev ? 'neutral' : 'success'"
                   variant="subtle"
                   size="xs"
+                  class="shrink-0 whitespace-nowrap"
                 >
                   {{ admin.metrics.value?.turso.isLocalDev ? 'Local Dev' : 'Production Cloud' }}
                 </UBadge>
@@ -65,7 +66,7 @@ const tabs = computed(() => [
           </NuxtLink>
         </div>
 
-        <div class="flex items-center gap-4">
+        <div class="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <span class="text-xs text-muted hidden md:inline">
             Operator: <span class="text-highlighted font-medium">{{ operatorEmail }}</span>
           </span>
@@ -76,7 +77,9 @@ const tabs = computed(() => [
             size="sm"
             icon="i-lucide-arrow-left"
             label="Back to Farm App"
-            class="min-h-11 md:min-h-9"
+            aria-label="Back to Farm App"
+            :ui="{ label: 'sr-only sm:not-sr-only' }"
+            class="min-h-11 min-w-11 justify-center sm:min-w-0 md:min-h-9"
           />
           <UButton
             color="neutral"
@@ -84,7 +87,9 @@ const tabs = computed(() => [
             size="sm"
             icon="i-lucide-log-out"
             label="Sign Out"
-            class="min-h-11 md:min-h-9"
+            aria-label="Sign Out"
+            :ui="{ label: 'sr-only sm:not-sr-only' }"
+            class="min-h-11 min-w-11 justify-center sm:min-w-0 md:min-h-9"
             @click="handleSignOut"
           />
         </div>

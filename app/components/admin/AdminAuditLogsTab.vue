@@ -109,62 +109,100 @@ function onLimitChange(nextLimit: number) {
       />
     </div>
 
-    <!-- Table -->
-    <div
-      v-else-if="admin.auditLogs.value.length > 0"
-      class="overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
-      :class="{ 'opacity-60 pointer-events-none': admin.auditLoading.value }"
-    >
-      <table class="w-full text-left text-sm">
-        <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
-          <tr>
-            <th class="px-4 py-3">
-              Timestamp
-            </th>
-            <th class="px-4 py-3">
-              Operator
-            </th>
-            <th class="px-4 py-3">
-              Action Type
-            </th>
-            <th class="px-4 py-3">
-              Target ID
-            </th>
-            <th class="px-4 py-3">
-              Summary
-            </th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-default">
-          <tr
-            v-for="log in admin.auditLogs.value"
-            :key="log.id"
-            class="hover:bg-muted/10 transition-colors"
-          >
-            <td class="px-4 py-3 text-xs text-muted">
-              {{ new Date(log.createdAt).toLocaleString() }}
-            </td>
-            <td class="px-4 py-3 font-medium text-highlighted">
-              {{ log.operatorEmail }}
-            </td>
-            <td class="px-4 py-3">
-              <UBadge
-                color="primary"
-                variant="subtle"
-                size="xs"
-              >
-                {{ log.actionType }}
-              </UBadge>
-            </td>
-            <td class="px-4 py-3 font-mono text-xs text-muted">
-              {{ log.targetId.slice(0, 10) }}...
-            </td>
-            <td class="px-4 py-3 text-sm text-highlighted">
-              {{ log.summary }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <!-- Audit Logs: Mobile Cards (< md) + Desktop Table (md+) -->
+    <div v-else-if="admin.auditLogs.value.length > 0">
+      <div
+        class="md:hidden space-y-3 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.auditLoading.value }"
+      >
+        <div
+          v-for="log in admin.auditLogs.value"
+          :key="log.id"
+          class="rounded-2xl border border-default bg-elevated/40 p-4 space-y-2.5"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="font-semibold text-sm text-highlighted truncate">
+                {{ log.operatorEmail }}
+              </p>
+              <p class="text-xs text-muted">
+                {{ new Date(log.createdAt).toLocaleString() }}
+              </p>
+            </div>
+            <UBadge
+              color="primary"
+              variant="subtle"
+              size="xs"
+              class="shrink-0"
+            >
+              {{ log.actionType }}
+            </UBadge>
+          </div>
+          <p class="text-sm text-highlighted">
+            {{ log.summary }}
+          </p>
+          <div class="pt-1 border-t border-default/60 flex items-center justify-between text-xs text-muted">
+            <span>Target</span>
+            <span class="font-mono">{{ log.targetId.slice(0, 10) }}...</span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="hidden md:block overflow-x-auto rounded-2xl border border-default bg-elevated/40 transition-opacity"
+        :class="{ 'opacity-60 pointer-events-none': admin.auditLoading.value }"
+      >
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-default bg-muted/20 text-xs font-semibold text-muted uppercase tracking-wider">
+            <tr>
+              <th class="px-4 py-3">
+                Timestamp
+              </th>
+              <th class="px-4 py-3">
+                Operator
+              </th>
+              <th class="px-4 py-3">
+                Action Type
+              </th>
+              <th class="px-4 py-3">
+                Target ID
+              </th>
+              <th class="px-4 py-3">
+                Summary
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr
+              v-for="log in admin.auditLogs.value"
+              :key="log.id"
+              class="hover:bg-muted/10 transition-colors"
+            >
+              <td class="px-4 py-3 text-xs text-muted">
+                {{ new Date(log.createdAt).toLocaleString() }}
+              </td>
+              <td class="px-4 py-3 font-medium text-highlighted">
+                {{ log.operatorEmail }}
+              </td>
+              <td class="px-4 py-3">
+                <UBadge
+                  color="primary"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ log.actionType }}
+                </UBadge>
+              </td>
+              <td class="px-4 py-3 font-mono text-xs text-muted">
+                {{ log.targetId.slice(0, 10) }}...
+              </td>
+              <td class="px-4 py-3 text-sm text-highlighted">
+                {{ log.summary }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <AdminTablePagination
