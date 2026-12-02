@@ -168,6 +168,12 @@ const navUi = computed(() => ({
       unit="px"
       :persistent="false"
     >
+      <a
+        href="#main-content"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-xl focus:bg-default focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-highlighted focus:shadow-lg focus:ring-2 focus:ring-primary"
+      >
+        Skip to content
+      </a>
       <UDashboardSidebar
         v-model:collapsed="collapsed"
         collapsible
@@ -309,8 +315,10 @@ const navUi = computed(() => ({
         <template #body>
           <!-- Bottom padding below md clears the fixed tab bar (64px + safe area), plus the FAB (84px)
                on screens that have one, so the last card scrolls clear of both (AC31). -->
-          <div
-            class="mx-auto w-full max-w-[1120px] md:pb-0"
+          <main
+            id="main-content"
+            tabindex="-1"
+            class="mx-auto w-full max-w-[1120px] md:pb-0 focus:outline-none"
             :class="hasFab ? 'pb-[calc(4rem+env(safe-area-inset-bottom)+84px)]' : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'"
           >
             <UAlert
@@ -346,7 +354,7 @@ const navUi = computed(() => ({
               </template>
             </UAlert>
             <slot />
-          </div>
+          </main>
         </template>
       </UDashboardPanel>
 

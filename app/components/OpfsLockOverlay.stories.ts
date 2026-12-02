@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook-vue/nuxt'
-import { expect, userEvent } from 'storybook/test'
+import { expect, userEvent, within } from 'storybook/test'
 import OpfsLockOverlay from './OpfsLockOverlay.vue'
 import {
   setStorybookOpfsLock,
@@ -31,10 +31,11 @@ export const Locked: Story = {
       },
     },
   },
-  play: async ({ canvas }) => {
-    const retryBtn = await canvas.findByRole('button', { name: 'Retry Connection' })
+  play: async () => {
+    const body = within(document.body)
+    const retryBtn = await body.findByRole('button', { name: 'Retry Connection' })
     await userEvent.click(retryBtn)
-    await expect(await canvas.findByText('Still locked by another tab')).toBeInTheDocument()
+    await expect(await body.findByText('Still locked by another tab')).toBeInTheDocument()
   },
 }
 

@@ -236,7 +236,7 @@ const hasAnyActivity = computed(() => {
         <div class="mt-4 pt-3 border-t border-default/60 flex items-center justify-between text-xs">
           <div
             class="flex items-center gap-1.5"
-            :class="todayRejects > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-dimmed'"
+            :class="todayRejects > 0 ? 'text-error font-medium' : 'text-dimmed'"
           >
             <UIcon
               :name="todayRejects > 0 ? 'i-lucide-alert-triangle' : 'i-lucide-check-circle-2'"
