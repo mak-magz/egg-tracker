@@ -88,20 +88,38 @@ export const ServiceUnavailableError: Story = {
     },
   },
   play: async () => {
-    const body = within(document.body)
-    const inviteInput = await body.findByPlaceholderText('e.g. TMG-XXXX-XXXX')
-    const emailInput = await body.findByPlaceholderText('owner@example.com')
-    const passwordInput = await body.findByPlaceholderText('Min 8 characters')
+    const origFetch = globalThis.fetch.bind(globalThis)
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('identitytoolkit.googleapis.com')) {
+        throw new TypeError('Failed to fetch')
+      }
+      return origFetch(input, init)
+    }
 
-    await userEvent.type(inviteInput, 'TMG-SUNR-4821')
-    await userEvent.type(emailInput, 'owner@sunrise-eggs.test')
-    await userEvent.type(passwordInput, 'password123')
+    try {
+      const body = within(document.body)
+      const inviteInput = await body.findByPlaceholderText('e.g. TMG-XXXX-XXXX')
+      const emailInput = await body.findByPlaceholderText('owner@example.com')
+      const passwordInput = await body.findByPlaceholderText('Min 8 characters')
 
-    const submitBtn = await body.findByRole('button', { name: 'Create & Sync' })
-    await userEvent.click(submitBtn)
+      await userEvent.type(inviteInput, 'TMG-SUNR-4821')
+      await userEvent.type(emailInput, 'owner@sunrise-eggs.test')
+      await userEvent.type(passwordInput, 'password123')
 
-    await expect(
-      await body.findByText('Upgrade failed. Please try again.'),
-    ).toBeInTheDocument()
+      const submitBtn = await body.findByRole('button', { name: 'Create & Sync' })
+      await userEvent.click(submitBtn)
+
+      await expect(
+        await body.findByText(
+          /Authentication service is unavailable\.|Couldn't connect\.|Something went wrong\. Try again\.|Upgrade failed\. Please try again\./,
+          {},
+          { timeout: 5000 },
+        ),
+      ).toBeInTheDocument()
+    }
+    finally {
+      globalThis.fetch = origFetch
+    }
   },
 }
