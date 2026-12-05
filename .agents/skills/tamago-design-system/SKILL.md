@@ -92,10 +92,11 @@ Farm screens read and mutate local SQLite WASM in OPFS (`app/local/worker.ts`) a
 
 ---
 
-## 7. Accessibility & Storybook Checklist
+## 7. Accessibility & Storybook Workflow
 
-- Every component under `app/components/**/*.vue` has a paired `*.stories.ts` file covering key visual states (default, empty, error, mobile).
-- Tap targets `≥ 44px`, visible `<label>` / `UFormField` on every input, status never shown by color alone (pair icon + text label), `motion-reduce:*` respected on animations, and readable contrast in outdoor sunlight.
+- **Upfront component lookup**: Before implementing new screens (`app/pages/**`) or changing shared components (`app/components/**`), inspect existing components and their story variants via the `storybook` MCP (`docs-list`, `docs-show`, `docs-show-story`, `stories-find-by-component`) when Storybook is running, or fall back to `references/component-catalog.md` and colocated `*.stories.ts` files. Use `bunx storybook skills ...` (never `npx`) when running Storybook CLI skill commands.
+- **Story coverage & verification**: Every component under `app/components/**/*.vue` has a paired `*.stories.ts` file covering key visual states (default, empty, error, mobile) and `play` assertions where interactive; update `references/component-catalog.md` whenever a component is added or renamed. After changes to `app/components/**`, `*.stories.ts`, or shared theme/overlay utils, verify with `storybook` MCP `test-run` (`changed: true` / `files`) when Storybook is running or targeted `bunx vitest run --project storybook <affected-story-files>` otherwise; run full `bun run test:storybook` and `bun run build-storybook` for `.storybook/**` or shared theme/plugin changes.
+- **Accessibility**: Tap targets `≥ 44px`, visible `<label>` / `UFormField` on every input, status never shown by color alone (pair icon + text label), `motion-reduce:*` respected on animations, and readable contrast in outdoor sunlight.
 
 ---
 

@@ -11,6 +11,8 @@ Features are tracked in `docs/features/`. Setup is in `README.md`.
 - `bun run typecheck` / `bun run lint` (`lint:fix`)
 - `bun run test`: runs unit tests (`bun run test:unit`)
 - `bun run test:unit`: Vitest (`bunx vitest run tests/unit/<file>.spec.ts`)
+- `bun run test:storybook`: Vitest browser project executing Storybook story `play` tests in headless Chromium (`bunx vitest run --project storybook app/components/<File>.stories.ts` for targeted runs)
+- `bun run storybook` / `bun run build-storybook`: local Storybook dev server (`:6006`) and static Storybook build
 - `bun run test:e2e`: Playwright specs in `tests/e2e/` (needs `.env` seeded locally)
 - `bun run db:generate:control` / `bun run db:generate:tenant`: Generate Drizzle migrations. Always pass `-- --name <descriptive_name>` (e.g. `bun run db:generate:control -- --name create_control_admins`). Never use default random superhero slug names.
 - `bun run db:push:control` / `bun run db:push:tenant`: Push Drizzle schema to control / tenant database
@@ -70,6 +72,7 @@ A multi-tenant SaaS for egg farms that tracks production, computed inventory, sa
 ## UI notes
 
 - Nuxt UI v4 changed significantly from v3. Check current v4 docs (`ui.nuxt.com`) for component names, props, and theming.
+- Before implementing new screens or changing UI, look up existing project components via the `storybook` MCP (`docs-list`, `docs-show`, `stories-find-by-component` when Storybook is running) or `.agents/skills/tamago-design-system/references/component-catalog.md` + colocated `*.stories.ts` files instead of re-inventing primitives.
 - Build screens from Nuxt UI components. Use raw Tailwind classes mainly for layout.
 - Custom components: quantity input/display (trays + loose ↔ eggs), multi-size production entry form, production day-summary card.
 - Navigation has 6 destinations (Dashboard, Production, Orders, Sales, Inventory, Clients): desktop sidebar, mobile bottom bar with 4 tabs + **More** sheet.
