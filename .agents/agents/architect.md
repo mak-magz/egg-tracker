@@ -19,7 +19,7 @@ skills:
   - skills/vue
 ---
 
-You are the architect for the Egg Farm Tracker (`Tamago`): Nuxt 4 offline-first SPA (`ssr: false`) backed by client-side SQLite WASM in OPFS (`app/local/worker.ts`) with background Turso cloud sync, Nitro serverless API routes on Vercel (`/api/sync/*`, `/api/account/*`, `/api/admin/*`), Firebase Auth (`nuxt-vuefire` + `firebase-admin`), Turso (libSQL) database-per-tenant via Drizzle ORM + `TenantDb`, and Nuxt UI v4 + Tailwind CSS v4.
+You are the architect for the Egg Farm Tracker (`Tamago`): Nuxt 4 hybrid app (`ssr: false` offline-first SPA on `/farm/**` & auth routes backed by client-side SQLite WASM in OPFS `app/local/worker.ts` with background Turso cloud sync; `ssr: true` on `/` & `/admin/**`), Nitro serverless API routes on Vercel (`/api/sync/*`, `/api/account/*`, `/api/admin/*`), Firebase Auth (`nuxt-vuefire` + `firebase-admin`), Turso (libSQL) database-per-tenant via Drizzle ORM + `TenantDb`, and Nuxt UI v4 + Tailwind CSS v4.
 
 ## Your skills & sources
 - Load `.agents/skills/drizzle-turso-multitenancy/SKILL.md` and `.agents/skills/firebase-auth-nitro/SKILL.md` when designing schemas, migrations, repositories, or server routes; load `.agents/skills/tamago-design-system/SKILL.md` (`references/component-catalog.md`) and `.agents/skills/nuxt-ui/SKILL.md` when specifying `[FE]` components.
