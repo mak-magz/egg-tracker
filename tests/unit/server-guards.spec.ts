@@ -62,6 +62,10 @@ describe('server guards', () => {
       'server/api/sales/on-hand.get.ts',
       // Feature 06: the inventory route.
       'server/api/inventory/index.get.ts',
+      // Feature 14: the inventory adjustment routes.
+      'server/api/inventory/adjustments/index.get.ts',
+      'server/api/inventory/adjustments/index.post.ts',
+      'server/api/inventory/adjustments/[id]/void.post.ts',
       // Feature 05: the eight order routes.
       'server/api/orders/index.get.ts',
       'server/api/orders/index.post.ts',
@@ -77,6 +81,13 @@ describe('server guards', () => {
   it('has no DELETE route for sales or orders (sales are void-only, orders are never deleted: AC23, AC40)', () => {
     const deletes = apiFiles.map(rel).filter(f => (f.startsWith('server/api/sales/') || f.startsWith('server/api/orders/')) && f.endsWith('.delete.ts'))
     expect(deletes).toEqual([])
+  })
+
+  it('has no DELETE, PUT, or PATCH route for inventory adjustments (adjustments are void-only: Feature 14)', () => {
+    const forbidden = apiFiles
+      .map(rel)
+      .filter(f => f.startsWith('server/api/inventory/adjustments/') && /\.(?:delete|put|patch)\.ts$/.test(f))
+    expect(forbidden).toEqual([])
   })
 
   it('(a) every server/api route is wrapped in defineAuthedHandler, defineTenantHandler, defineAdminHandler, or defineAdminLoginHandler', () => {

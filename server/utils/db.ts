@@ -42,9 +42,7 @@ export async function createTenantDb(_event: H3Event, tenantId: string): Promise
   }
 
   const resolvedUrl = resolveLibsqlUrl(tenant.dbUrl)
-  if (resolvedUrl.startsWith('file:')) {
-    await ensureTenantDbBootstrapped(resolvedUrl, tenant.dbAuthToken || undefined)
-  }
+  await ensureTenantDbBootstrapped(resolvedUrl, tenant.dbAuthToken || undefined)
 
   const tenantDrizzle = getTenantDrizzleDb(resolvedUrl, tenant.dbAuthToken || undefined)
   const drizzleClient = createDrizzleBackedClient(tenantDrizzle, {

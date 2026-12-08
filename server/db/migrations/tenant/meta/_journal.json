@@ -8,6 +8,13 @@
       "when": 1794583419539,
       "tag": "0000_add_sync_rejections_and_reconcile_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796712066959,
+      "tag": "0001_create_inventory_adjustments",
+      "breakpoints": true
     }
   ]
 }

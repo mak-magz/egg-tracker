@@ -9,6 +9,7 @@ import { compareSequenceNumbers, formatSequenceNumber } from '../../core/utils/s
 import * as schema from './schema/tenant'
 import { normalizeSizeName } from '../../shared/utils/size-name'
 import { hasInvalidClientTextChar, hasVisibleClientTextChar, normalizeClientPhone } from '../../shared/utils/client-name'
+import { isIsoDate } from '../../shared/utils/local-date'
 import { computeLineTotal } from '../../shared/utils/price'
 import { toFarmSizes } from '../../core/repositories/tenants'
 import { normalizeMutationForRpc } from '../../core/utils/sync-payload'
@@ -280,6 +281,15 @@ async function buildChangeLogEntry(
         logPayload: { op: m.type, ...(rpcResult?.order ?? {}), sale: rpcResult?.sale ?? null },
       }
     }
+    case 'inventory_adjustments': {
+      const entityId = rpcResult?.adjustment?.id || rpcArgs.p_adjustment_id || m.payload?.id
+      return {
+        entityType: 'inventory_adjustments',
+        entityId,
+        action: m.type === 'create_adjustment' ? 'insert' : 'update',
+        logPayload: { op: m.type, ...(rpcResult?.adjustment ?? { id: entityId }) },
+      }
+    }
   }
 }
 
@@ -478,12 +488,22 @@ export function createDrizzleBackedClient(
       .where(isNull(schema.sales.voidedAt))
       .groupBy(schema.saleLines.sizeId)
 
+    const adjRows = await db
+      .select({
+        sizeId: schema.inventoryAdjustments.sizeId,
+        eggs: sql<number>`coalesce(sum(${schema.inventoryAdjustments.deltaEggs}), 0)`,
+      })
+      .from(schema.inventoryAdjustments)
+      .where(isNull(schema.inventoryAdjustments.voidedAt))
+      .groupBy(schema.inventoryAdjustments.sizeId)
+
     const prodMap = new Map(prodRows.map(r => [r.sizeId ?? '', Number(r.eggs)]))
     const soldMap = new Map(soldRows.map(r => [r.sizeId, Number(r.eggs)]))
+    const adjMap = new Map(adjRows.map(r => [r.sizeId, Number(r.eggs)]))
 
     return wantedIds.map(id => ({
       sizeId: id,
-      eggs: (prodMap.get(id) ?? 0) - (soldMap.get(id) ?? 0),
+      eggs: (prodMap.get(id) ?? 0) - (soldMap.get(id) ?? 0) + (adjMap.get(id) ?? 0),
     }))
   }
 
@@ -968,7 +988,8 @@ export function createDrizzleBackedClient(
 
         const prodGood = await exec.select({ id: schema.production.id }).from(schema.production).where(eq(schema.production.quality, 'good')).limit(1)
         const nonVoidSales = await exec.select({ id: schema.sales.id }).from(schema.sales).where(isNull(schema.sales.voidedAt)).limit(1)
-        const hasAny = prodGood.length > 0 || nonVoidSales.length > 0
+        const anyAdj = await exec.select({ id: schema.inventoryAdjustments.id }).from(schema.inventoryAdjustments).limit(1)
+        const hasAny = prodGood.length > 0 || nonVoidSales.length > 0 || anyAdj.length > 0
 
         const sizes = allSizes
           .map(s => ({
@@ -988,6 +1009,185 @@ export function createDrizzleBackedClient(
       case 'get_on_hand': {
         const sizeIds = args.p_size_ids as string[] | undefined
         return { onHand: await getOnHandMap(sizeIds, exec) }
+      }
+
+      case 'list_adjustments': {
+        const includeVoided = Boolean(args.p_include_voided)
+        const [anyRow] = await exec
+          .select({ id: schema.inventoryAdjustments.id })
+          .from(schema.inventoryAdjustments)
+          .limit(1)
+        const rows = await exec
+          .select()
+          .from(schema.inventoryAdjustments)
+          .where(includeVoided ? undefined : isNull(schema.inventoryAdjustments.voidedAt))
+          .orderBy(desc(schema.inventoryAdjustments.adjustedOn), desc(schema.inventoryAdjustments.createdAt))
+        return {
+          hasAny: Boolean(anyRow),
+          adjustments: rows.map(r => ({
+            id: r.id,
+            adjustedOn: r.adjustedOn,
+            sizeId: r.sizeId,
+            deltaEggs: r.deltaEggs,
+            reason: r.reason,
+            notes: r.notes ?? null,
+            voidedAt: r.voidedAt ?? null,
+            createdAt: r.createdAt,
+          })),
+        }
+      }
+
+      case 'create_adjustment': {
+        const subId = args.p_submission_id as string
+        const adjustedOn = args.p_adjusted_on as string
+        const sizeId = args.p_size_id as string
+        const deltaEggs = Number(args.p_delta_eggs)
+        const reason = args.p_reason as 'damaged' | 'spoiled' | 'personal_use' | 'other' | 'recount'
+        const rawNotes = args.p_notes as string | null | undefined
+        const notes = typeof rawNotes === 'string' && rawNotes.trim().length > 0 ? rawNotes.trim() : null
+        const requestedId = (args.p_adjustment_id as string | undefined) || generateUuid()
+
+        if (!subId || !adjustedOn || !sizeId) {
+          throw new TmError('TM005', 'missing adjustment parameters')
+        }
+        if (!isIsoDate(adjustedOn)) {
+          throw new TmError('TM002', 'invalid adjustment date')
+        }
+        if (adjustedOn > utcMaxDate()) {
+          throw new TmError('TM002', 'future adjustment date')
+        }
+        if (notes && notes.length > 500) {
+          throw new TmError('TM005', 'notes too long')
+        }
+        const validReasons = ['damaged', 'spoiled', 'personal_use', 'other', 'recount']
+        if (
+          !Number.isInteger(deltaEggs)
+          || deltaEggs === 0
+          || deltaEggs < -1_000_000
+          || deltaEggs > 1_000_000
+          || !validReasons.includes(reason)
+          || (reason !== 'recount' && deltaEggs > 0)
+        ) {
+          throw new TmError('TM057', 'invalid adjustment delta or reason')
+        }
+        if (reason === 'other' && !notes) {
+          throw new TmError('TM058', 'notes required for other reason')
+        }
+
+        const hash = sha256Hex(`${adjustedOn}\u001F${sizeId}\u001F${deltaEggs}\u001F${reason}\u001F${notes ?? ''}`)
+
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [prev] = await tx.select().from(schema.adjustmentSubmissions).where(eq(schema.adjustmentSubmissions.id, subId))
+          if (prev) {
+            if (prev.payloadHash !== hash) {
+              throw new TmError('TM038', 'submissionId reused for different adjustment')
+            }
+            const [existing] = await tx.select().from(schema.inventoryAdjustments).where(eq(schema.inventoryAdjustments.id, prev.adjustmentId))
+            if (!existing) throw new TmError('TM059', 'adjustment not found')
+            return {
+              adjustment: {
+                id: existing.id,
+                adjustedOn: existing.adjustedOn,
+                sizeId: existing.sizeId,
+                deltaEggs: existing.deltaEggs,
+                reason: existing.reason,
+                notes: existing.notes ?? null,
+                voidedAt: existing.voidedAt ?? null,
+                createdAt: existing.createdAt,
+              },
+              replayed: true,
+            }
+          }
+
+          const [sizeRow] = await tx.select().from(schema.sizes).where(eq(schema.sizes.id, sizeId))
+          if (!sizeRow) {
+            throw new TmError('TM001', 'unknown size')
+          }
+          if (sizeRow.archivedAt !== null) {
+            const oh = await getOnHandMap([sizeId], tx)
+            if ((oh[0]?.eggs ?? 0) === 0) {
+              throw new TmError('TM012', 'archived size with zero stock cannot be adjusted')
+            }
+          }
+
+          const now = new Date().toISOString()
+          await tx.insert(schema.inventoryAdjustments).values({
+            id: requestedId,
+            adjustedOn,
+            sizeId,
+            deltaEggs,
+            reason,
+            notes,
+            voidedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          await tx.insert(schema.adjustmentSubmissions).values({
+            id: subId,
+            adjustmentId: requestedId,
+            payloadHash: hash,
+            createdAt: now,
+            updatedAt: now,
+          })
+
+          return {
+            adjustment: {
+              id: requestedId,
+              adjustedOn,
+              sizeId,
+              deltaEggs,
+              reason,
+              notes,
+              voidedAt: null,
+              createdAt: now,
+            },
+            replayed: false,
+          }
+        })
+      }
+
+      case 'void_adjustment': {
+        const adjustmentId = args.p_adjustment_id as string
+        if (!adjustmentId) throw new TmError('TM005', 'missing adjustment id')
+        return await withTx(exec, inTransaction, async (tx) => {
+          const [cur] = await tx.select().from(schema.inventoryAdjustments).where(eq(schema.inventoryAdjustments.id, adjustmentId))
+          if (!cur) throw new TmError('TM059', 'adjustment not found')
+          if (cur.voidedAt !== null) {
+            return {
+              adjustment: {
+                id: cur.id,
+                adjustedOn: cur.adjustedOn,
+                sizeId: cur.sizeId,
+                deltaEggs: cur.deltaEggs,
+                reason: cur.reason,
+                notes: cur.notes ?? null,
+                voidedAt: cur.voidedAt,
+                createdAt: cur.createdAt,
+              },
+              changed: false,
+            }
+          }
+          const voidedAt = todayUtcDate()
+          const now = new Date().toISOString()
+          await tx
+            .update(schema.inventoryAdjustments)
+            .set({ voidedAt, updatedAt: now })
+            .where(eq(schema.inventoryAdjustments.id, adjustmentId))
+
+          return {
+            adjustment: {
+              id: cur.id,
+              adjustedOn: cur.adjustedOn,
+              sizeId: cur.sizeId,
+              deltaEggs: cur.deltaEggs,
+              reason: cur.reason,
+              notes: cur.notes ?? null,
+              voidedAt,
+              createdAt: cur.createdAt,
+            },
+            changed: true,
+          }
+        })
       }
 
       case 'production_days': {
@@ -1918,6 +2118,29 @@ export function createDrizzleBackedClient(
           nextNumber: lc.nextNumber,
         }))
 
+        const adjRows = await exec
+          .select()
+          .from(schema.inventoryAdjustments)
+          .orderBy(desc(schema.inventoryAdjustments.adjustedOn), desc(schema.inventoryAdjustments.createdAt))
+        const inventoryAdjustments = adjRows.map(a => ({
+          id: a.id,
+          adjustedOn: a.adjustedOn,
+          sizeId: a.sizeId,
+          deltaEggs: a.deltaEggs,
+          reason: a.reason,
+          notes: a.notes ?? null,
+          voidedAt: a.voidedAt ?? null,
+          createdAt: a.createdAt,
+          updatedAt: a.updatedAt,
+        }))
+
+        const adjSubRows = await exec.select().from(schema.adjustmentSubmissions)
+        const adjustmentSubmissions = adjSubRows.map(as => ({
+          id: as.id,
+          adjustmentId: as.adjustmentId,
+          payloadHash: as.payloadHash,
+        }))
+
         const [lastLog] = await exec.select().from(schema.changeLog).orderBy(desc(schema.changeLog.version)).limit(1)
         const latestVersion = lastLog?.version ?? 0
 
@@ -1932,6 +2155,8 @@ export function createDrizzleBackedClient(
           orderLines,
           sales,
           saleLines,
+          inventoryAdjustments,
+          adjustmentSubmissions,
           localCounters,
         }
 
@@ -1953,11 +2178,13 @@ export function createDrizzleBackedClient(
             const [clientCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.clients)
             const [orderCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.orders)
             const [saleCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.sales)
+            const [adjCount] = await tx.select({ count: sql<number>`COUNT(*)` }).from(schema.inventoryAdjustments)
             const hasExistingData = Number(logCount?.count ?? 0) > 0
               || Number(prodCount?.count ?? 0) > 0
               || Number(clientCount?.count ?? 0) > 0
               || Number(orderCount?.count ?? 0) > 0
               || Number(saleCount?.count ?? 0) > 0
+              || Number(adjCount?.count ?? 0) > 0
             if (hasExistingData) {
               throw new TmError('TM056', 'snapshot cannot overwrite an already-populated tenant')
             }
@@ -2001,7 +2228,13 @@ export function createDrizzleBackedClient(
             const [prodCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.production)
             const [saleCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.saleLines)
             const [orderCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.orderLines)
-            if (Number(prodCount?.count ?? 0) === 0 && Number(saleCount?.count ?? 0) === 0 && Number(orderCount?.count ?? 0) === 0) {
+            const [adjCount] = await tx.select({ count: sql`COUNT(*)` }).from(schema.inventoryAdjustments)
+            if (
+              Number(prodCount?.count ?? 0) === 0
+              && Number(saleCount?.count ?? 0) === 0
+              && Number(orderCount?.count ?? 0) === 0
+              && Number(adjCount?.count ?? 0) === 0
+            ) {
               await tx.delete(schema.sizeSubmissions)
               await tx.delete(schema.sizes)
             }
@@ -2242,6 +2475,51 @@ export function createDrizzleBackedClient(
                 target: schema.localCounters.id,
                 set: { nextNumber: lc.nextNumber, updatedAt: now },
               })
+            }
+          }
+
+          // 6b. Bulk insert inventoryAdjustments and adjustmentSubmissions
+          if (Array.isArray(snap.inventoryAdjustments) && snap.inventoryAdjustments.length > 0) {
+            const validSizeIds = new Set((await tx.select({ id: schema.sizes.id }).from(schema.sizes)).map(s => s.id))
+            for (const a of snap.inventoryAdjustments) {
+              if (!validSizeIds.has(a.sizeId)) {
+                throw new TmError('TM001', 'unknown size')
+              }
+            }
+            for (const a of snap.inventoryAdjustments) {
+              await tx.insert(schema.inventoryAdjustments).values({
+                id: a.id,
+                adjustedOn: a.adjustedOn,
+                sizeId: a.sizeId,
+                deltaEggs: Number(a.deltaEggs),
+                reason: a.reason,
+                notes: a.notes ?? null,
+                voidedAt: a.voidedAt ?? null,
+                createdAt: a.createdAt ?? now,
+                updatedAt: a.updatedAt ?? now,
+              }).onConflictDoUpdate({
+                target: schema.inventoryAdjustments.id,
+                set: {
+                  adjustedOn: a.adjustedOn,
+                  sizeId: a.sizeId,
+                  deltaEggs: Number(a.deltaEggs),
+                  reason: a.reason,
+                  notes: a.notes ?? null,
+                  voidedAt: a.voidedAt ?? null,
+                  updatedAt: now,
+                },
+              })
+            }
+          }
+          if (Array.isArray(snap.adjustmentSubmissions) && snap.adjustmentSubmissions.length > 0) {
+            for (const as of snap.adjustmentSubmissions) {
+              await tx.insert(schema.adjustmentSubmissions).values({
+                id: as.id,
+                adjustmentId: as.adjustmentId,
+                payloadHash: as.payloadHash,
+                createdAt: now,
+                updatedAt: now,
+              }).onConflictDoNothing()
             }
           }
 

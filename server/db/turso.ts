@@ -12,7 +12,7 @@ import { isServerlessEnv } from '../utils/env'
 export type ControlDrizzleDb = LibSQLDatabase<typeof controlSchema>
 export type TenantDrizzleDb = LibSQLDatabase<typeof tenantSchema>
 
-export const TENANT_SCHEMA_USER_VERSION = 4
+export const TENANT_SCHEMA_USER_VERSION = 5
 
 let controlDbInstance: ControlDrizzleDb | null = null
 let controlDbUrlCached: string | null = null
@@ -574,6 +574,34 @@ export async function migrateTenantDatabase(client: LibSqlClient): Promise<void>
         // Column already exists
       }
     }
+
+    await writeTenantSchemaVersion(client, 4, now)
+  }
+
+  if (currentVersion < 5) {
+    await withBatchRetry(() => client.batch([
+      `CREATE TABLE IF NOT EXISTS inventory_adjustments (
+        id TEXT PRIMARY KEY,
+        adjusted_on TEXT NOT NULL,
+        size_id TEXT NOT NULL REFERENCES sizes(id),
+        delta_eggs INTEGER NOT NULL CHECK (delta_eggs != 0 AND (reason = 'recount' OR delta_eggs < 0)),
+        reason TEXT NOT NULL CHECK (reason IN ('damaged', 'spoiled', 'personal_use', 'other', 'recount')),
+        notes TEXT,
+        voided_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS inventory_adjustments_date_idx ON inventory_adjustments (adjusted_on, created_at)`,
+      `CREATE INDEX IF NOT EXISTS inventory_adjustments_size_idx ON inventory_adjustments (size_id)`,
+      `CREATE INDEX IF NOT EXISTS inventory_adjustments_voided_idx ON inventory_adjustments (voided_at)`,
+      `CREATE TABLE IF NOT EXISTS adjustment_submissions (
+        id TEXT PRIMARY KEY,
+        adjustment_id TEXT NOT NULL REFERENCES inventory_adjustments(id) ON DELETE CASCADE,
+        payload_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+    ], 'write'))
 
     await writeTenantSchemaVersion(client, TENANT_SCHEMA_USER_VERSION, now)
   }
