@@ -24,13 +24,21 @@ const color = computed(() => sizeColor(props.size.colorSlot))
 </script>
 
 <template>
-  <div
-    role="group"
-    :aria-label="INVENTORY_COPY.groupLabel(size.name, trays)"
-    class="rounded-2xl border bg-default p-5 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between group"
-    :class="negative ? 'border-red-200 dark:border-red-900/50' : 'border-default/70 hover:border-default'"
+  <component
+    :is="canAdjust ? 'button' : 'div'"
+    :type="canAdjust ? 'button' : undefined"
+    :role="canAdjust ? undefined : 'group'"
+    :aria-label="canAdjust ? `${INVENTORY_COPY.groupLabel(size.name, trays)}. ${INVENTORY_COPY.adjustCard}` : INVENTORY_COPY.groupLabel(size.name, trays)"
+    class="w-full text-left rounded-2xl border bg-default p-5 shadow-xs transition-all duration-200 flex flex-col justify-between group"
+    :class="[
+      negative ? 'border-red-200 dark:border-red-900/50' : 'border-default/70',
+      canAdjust
+        ? 'cursor-pointer hover:shadow-md hover:border-primary/40 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
+        : '',
+    ]"
+    @click="canAdjust ? emit('adjust', size.id) : undefined"
   >
-    <div>
+    <div class="w-full">
       <!-- Header: Size pill + Stock health indicator -->
       <div class="flex items-center justify-between gap-2">
         <div
@@ -99,9 +107,9 @@ const color = computed(() => sizeColor(props.size.colorSlot))
       </div>
     </div>
 
-    <!-- Footer: Owed status & Short alert + Adjust quick action -->
+    <!-- Footer: Owed status & Short alert + Adjust quick action cue -->
     <div
-      class="mt-5 pt-3.5 border-t border-default/60 flex flex-col gap-2 text-xs"
+      class="w-full mt-5 pt-3.5 border-t border-default/60 flex flex-col gap-2 text-xs"
       :class="negative ? 'border-red-100 dark:border-red-950/80' : ''"
     >
       <div class="flex items-center justify-between gap-2">
@@ -136,19 +144,15 @@ const color = computed(() => sizeColor(props.size.colorSlot))
       </div>
       <div
         v-if="canAdjust"
-        class="flex justify-end"
+        aria-hidden="true"
+        class="flex items-center justify-end gap-1 text-xs font-medium text-muted group-hover:text-primary transition-colors"
       >
-        <UButton
-          variant="ghost"
-          color="neutral"
-          size="sm"
-          icon="i-lucide-sliders-horizontal"
-          :label="INVENTORY_COPY.adjustCard"
-          :aria-label="`${INVENTORY_COPY.adjustCard} ${size.name}`"
-          class="min-h-11 sm:min-h-9"
-          @click="emit('adjust', size.id)"
+        <span>{{ INVENTORY_COPY.adjustCard }}</span>
+        <UIcon
+          name="i-lucide-chevron-right"
+          class="size-3.5 transition-transform group-hover:translate-x-0.5"
         />
       </div>
     </div>
-  </div>
+  </component>
 </template>

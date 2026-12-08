@@ -33,7 +33,7 @@ type Story = StoryObj<typeof meta>
 
 export const InStock: Story = {
   play: async ({ canvas, args }) => {
-    const btn = canvas.getByRole('button', { name: 'Adjust Large' })
+    const btn = canvas.getByRole('button', { name: /Large.*Adjust/ })
     await userEvent.click(btn)
     await expect(args.onAdjust).toHaveBeenCalledWith('size-large')
   },
@@ -98,7 +98,7 @@ export const ArchivedWithNonZeroStock: Story = {
     },
   },
   play: async ({ canvas, args }) => {
-    const btn = canvas.getByRole('button', { name: 'Adjust Peewee' })
+    const btn = canvas.getByRole('button', { name: /Peewee.*Adjust/ })
     await userEvent.click(btn)
     await expect(args.onAdjust).toHaveBeenCalledWith('size-peewee')
   },
@@ -118,7 +118,8 @@ export const ArchivedWithZeroStock: Story = {
     },
   },
   play: async ({ canvas }) => {
-    await expect(canvas.queryByRole('button', { name: /Adjust/ })).toBeNull()
+    await expect(canvas.queryByRole('button')).toBeNull()
+    await expect(canvas.getByRole('group')).toBeInTheDocument()
   },
 }
 
