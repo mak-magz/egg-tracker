@@ -9,9 +9,14 @@ import { inventoryTotals } from '#shared/utils/inventory'
 import { INVENTORY_COPY } from '~/utils/inventory-copy'
 import { createTodayTracker } from '~/utils/today-tracker'
 
+definePageMeta({
+  primaryAction: { label: 'Adjust stock', ariaLabel: 'Adjust stock', icon: 'i-lucide-sliders-horizontal', fab: true },
+})
+
 const { eggsPerTray } = useFarm()
 const inv = useInventory()
 const toast = useToast()
+const primary = usePrimaryAction()
 
 const tracker = createTodayTracker()
 const today = ref<IsoDate>(tracker.current)
@@ -35,12 +40,20 @@ const isLoading = computed(() => inv.status.value === 'loading' || (inv.status.v
 
 const adjustOpen = ref(false)
 const adjustSizeId = ref<string | null>(null)
+const voidOpen = ref(false)
+const voidTarget = ref<InventoryAdjustment | null>(null)
+
+watch([adjustOpen, voidOpen], ([a, v]) => {
+  primary.hidden.value = a || v
+})
 
 function openAdjust(sizeId: string | null = null) {
+  if (!showContent.value || adjustOpen.value) return
   if (tracker.refresh()) today.value = tracker.current
   adjustSizeId.value = sizeId
   adjustOpen.value = true
 }
+primary.onPrimaryAction(() => openAdjust(null))
 
 function onAdjustmentSaved(mode: 'loss' | 'recount') {
   toast.add({
@@ -49,9 +62,6 @@ function onAdjustmentSaved(mode: 'loss' | 'recount') {
     icon: 'i-lucide-check-circle',
   })
 }
-
-const voidOpen = ref(false)
-const voidTarget = ref<InventoryAdjustment | null>(null)
 
 function openVoidDialog(adjustment: InventoryAdjustment) {
   voidTarget.value = adjustment
@@ -121,17 +131,6 @@ function onAdjustmentVoided() {
     </div>
 
     <template v-else-if="showContent && eggsPerTray">
-      <div class="flex justify-end">
-        <UButton
-          size="xl"
-          color="primary"
-          icon="i-lucide-sliders-horizontal"
-          :label="INVENTORY_COPY.adjustStock"
-          class="min-h-11 w-full justify-center sm:w-auto"
-          @click="openAdjust(null)"
-        />
-      </div>
-
       <InventoryTotalCard
         :on-hand-eggs="totals.onHandEggs"
         :owed-eggs="totals.owedEggs"
