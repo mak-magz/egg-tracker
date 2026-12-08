@@ -97,7 +97,7 @@ watch(open, (isOpen) => {
   submitted.value = false
   saving.value = false
   submitError.value = null
-})
+}, { immediate: true })
 
 function switchMode(next: AdjustMode) {
   if (mode.value === next) return
