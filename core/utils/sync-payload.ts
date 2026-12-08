@@ -11,6 +11,8 @@ export interface FarmSnapshotPayload {
   orderLines?: Array<{ orderId: string, sizeId: string, eggs: number, pricePerTray: number, lineTotal: number, droppedEggs?: number }>
   sales?: Array<{ id: string, saleNumber: string | number, clientId?: string | null, type: 'delivery' | 'on_site', saleDate: string, orderId?: string | null, orderNumber?: string | number | null, version?: number, voidedAt?: string | null }>
   saleLines?: Array<{ saleId: string, sizeId: string, eggs: number, pricePerTray: number, lineTotal: number }>
+  inventoryAdjustments?: Array<{ id: string, adjustedOn: string, sizeId: string, deltaEggs: number, reason: 'damaged' | 'spoiled' | 'personal_use' | 'other' | 'recount', notes?: string | null, voidedAt?: string | null, createdAt?: string, updatedAt?: string }>
+  adjustmentSubmissions?: Array<{ id: string, adjustmentId: string, payloadHash: string }>
   localCounters?: Array<{ id: string, nextNumber: number }>
 }
 
@@ -210,7 +212,34 @@ export function normalizeFarmSnapshot(raw: any): FarmSnapshotPayload {
     }))
   }
 
-  // 11. localCounters: maps id, next_number -> nextNumber
+  // 11. inventoryAdjustments & adjustmentSubmissions
+  const rawAdj = r.inventoryAdjustments ?? r.inventory_adjustments
+  if (Array.isArray(rawAdj)) {
+    payload.inventoryAdjustments = rawAdj.map((a: any) => ({
+      id: String(a.id),
+      adjustedOn: String(a.adjustedOn ?? a.adjusted_on),
+      sizeId: String(a.sizeId ?? a.size_id),
+      deltaEggs: Number(a.deltaEggs ?? a.delta_eggs ?? 0),
+      reason: a.reason as 'damaged' | 'spoiled' | 'personal_use' | 'other' | 'recount',
+      notes: a.notes !== undefined ? a.notes : null,
+      voidedAt: a.voidedAt !== undefined
+        ? a.voidedAt
+        : (a.voided_at !== undefined ? a.voided_at : null),
+      createdAt: a.createdAt ?? a.created_at,
+      updatedAt: a.updatedAt ?? a.updated_at,
+    }))
+  }
+
+  const rawAdjSubs = r.adjustmentSubmissions ?? r.adjustment_submissions
+  if (Array.isArray(rawAdjSubs)) {
+    payload.adjustmentSubmissions = rawAdjSubs.map((as: any) => ({
+      id: String(as.id),
+      adjustmentId: String(as.adjustmentId ?? as.adjustment_id),
+      payloadHash: String(as.payloadHash ?? as.payload_hash),
+    }))
+  }
+
+  // 12. localCounters: maps id, next_number -> nextNumber
   const rawLocalCounters = r.localCounters ?? r.local_counters
   if (Array.isArray(rawLocalCounters)) {
     payload.localCounters = rawLocalCounters.map((lc: any) => ({
@@ -368,6 +397,22 @@ export function normalizeMutationForRpc(
     case 'reorder_sizes':
       return {
         p_size_ids: p.order || p.sizeIds,
+      }
+
+    case 'create_adjustment':
+      return {
+        p_adjustment_id: p.id || p.adjustmentId,
+        p_submission_id: p.submissionId || p.id || p.adjustmentId,
+        p_adjusted_on: p.adjustedOn,
+        p_size_id: p.sizeId,
+        p_delta_eggs: p.deltaEggs,
+        p_reason: p.reason,
+        p_notes: p.notes ?? null,
+      }
+
+    case 'void_adjustment':
+      return {
+        p_adjustment_id: p.id || p.adjustmentId,
       }
 
     default:

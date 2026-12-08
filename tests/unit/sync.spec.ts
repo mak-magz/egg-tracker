@@ -179,3 +179,115 @@ describe('Cloud Snapshot Export & Farm Summary (Cloud Sync on Login)', () => {
     })
   })
 })
+
+describe('Inventory Adjustments Backup & Local Replace Guard', () => {
+  it('farmBackupSnapshotSchema.parse preserves inventoryAdjustments and adjustmentSubmissions (snake_case & camelCase)', () => {
+    const snakeCaseSnapshot = {
+      version: 1,
+      exportedAt: '2026-12-08T00:00:00.000Z',
+      sizes: [{ id: 's1', name: 'Small', sort_order: 0, color_slot: 0 }],
+      clients: [],
+      production: [],
+      productionSubmissions: [
+        { id: 'ps1', produced_on: '2026-12-08', had_before: 0, created_at: '2026-12-08T00:00:00.000Z', updated_at: '2026-12-08T00:00:00.000Z' },
+      ],
+      sales: [],
+      inventoryAdjustments: [
+        {
+          id: 'adj-1',
+          adjusted_on: '2026-12-08',
+          size_id: 's1',
+          delta_eggs: -5,
+          reason: 'damaged' as const,
+          notes: 'Cracked in tray',
+          voided_at: null,
+          created_at: '2026-12-08T01:00:00.000Z',
+          updated_at: '2026-12-08T01:00:00.000Z',
+        },
+      ],
+      adjustmentSubmissions: [
+        {
+          id: 'sub-1',
+          adjustment_id: 'adj-1',
+          payload_hash: 'hash-1',
+          created_at: '2026-12-08T01:00:00.000Z',
+          updated_at: '2026-12-08T01:00:00.000Z',
+        },
+      ],
+    }
+
+    const parsedSnake = farmBackupSnapshotSchema.parse(snakeCaseSnapshot)
+    expect(parsedSnake.productionSubmissions).toEqual(snakeCaseSnapshot.productionSubmissions)
+    expect(parsedSnake.inventoryAdjustments).toEqual(snakeCaseSnapshot.inventoryAdjustments)
+    expect(parsedSnake.adjustmentSubmissions).toEqual(snakeCaseSnapshot.adjustmentSubmissions)
+
+    const camelCaseSnapshot = {
+      version: 1,
+      exportedAt: '2026-12-08T00:00:00.000Z',
+      sizes: [{ id: 's1', name: 'Small', sortOrder: 0, colorSlot: 0 }],
+      clients: [],
+      production: [],
+      productionSubmissions: [
+        { id: 'ps2', producedOn: '2026-12-08', hadBefore: false, createdAt: '2026-12-08T00:00:00.000Z', updatedAt: '2026-12-08T00:00:00.000Z' },
+      ],
+      sales: [],
+      inventoryAdjustments: [
+        {
+          id: 'adj-2',
+          adjustedOn: '2026-12-08',
+          sizeId: 's1',
+          deltaEggs: 12,
+          reason: 'recount' as const,
+          notes: null,
+          voidedAt: null,
+          createdAt: '2026-12-08T02:00:00.000Z',
+          updatedAt: '2026-12-08T02:00:00.000Z',
+        },
+      ],
+      adjustmentSubmissions: [
+        {
+          id: 'sub-2',
+          adjustmentId: 'adj-2',
+          payloadHash: 'hash-2',
+          createdAt: '2026-12-08T02:00:00.000Z',
+          updatedAt: '2026-12-08T02:00:00.000Z',
+        },
+      ],
+    }
+
+    const parsedCamel = farmBackupSnapshotSchema.parse(camelCaseSnapshot)
+    expect(parsedCamel.productionSubmissions).toEqual(camelCaseSnapshot.productionSubmissions)
+    expect(parsedCamel.inventoryAdjustments).toEqual(camelCaseSnapshot.inventoryAdjustments)
+    expect(parsedCamel.adjustmentSubmissions).toEqual(camelCaseSnapshot.adjustmentSubmissions)
+  })
+
+  it('summarizeLocalData returns adjustments count and formatLocalDataSummaryItems formats stock adjustments', async () => {
+    const { summarizeLocalData } = await import('../../app/local/sync-helpers')
+    const { formatLocalDataSummaryItems } = await import('../../app/composables/useLocalReplaceGuard')
+
+    const mockDriver = {
+      exec: vi.fn(),
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM inventory_adjustments')) return [{ count: 2 }]
+        if (sql.includes('FROM sizes')) {
+          return [
+            { id: '1', name: 'Small', archived_at: null, default_price: null },
+            { id: '2', name: 'Medium', archived_at: null, default_price: null },
+            { id: '3', name: 'Large', archived_at: null, default_price: null },
+            { id: '4', name: 'Jumbo', archived_at: null, default_price: null },
+          ]
+        }
+        if (sql.includes('FROM farm_settings')) return [{ farm_name: 'My Farm' }]
+        if (sql.includes('FROM sync_state')) return [{ owner_uid: null }]
+        return [{ count: 0 }]
+      }),
+    }
+
+    const summary = await summarizeLocalData(mockDriver as any)
+    expect(summary.hasData).toBe(true)
+    expect(summary.adjustments).toBe(2)
+
+    expect(formatLocalDataSummaryItems({ ...summary, adjustments: 1 })).toContain('1 stock adjustment')
+    expect(formatLocalDataSummaryItems({ ...summary, adjustments: 2 })).toContain('2 stock adjustments')
+  })
+})

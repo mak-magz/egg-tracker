@@ -10,7 +10,7 @@ import {
   type OutboxErrorRule,
 } from '#shared/constants/sync-errors'
 
-export const LOCAL_SCHEMA_USER_VERSION = 4
+export const LOCAL_SCHEMA_USER_VERSION = 5
 
 export interface LocalSqlDriver {
   exec: (sql: string, bind?: any[]) => Promise<void> | void
@@ -152,6 +152,31 @@ export async function migrateLocalSchema(driver: LocalSqlDriver): Promise<number
     currentVersion = 4
   }
 
+  if (currentVersion < 5) {
+    await driver.exec(`CREATE TABLE IF NOT EXISTS inventory_adjustments (
+      id TEXT PRIMARY KEY,
+      adjusted_on TEXT NOT NULL,
+      size_id TEXT NOT NULL REFERENCES sizes(id),
+      delta_eggs INTEGER NOT NULL CHECK (delta_eggs != 0 AND (reason = 'recount' OR delta_eggs < 0)),
+      reason TEXT NOT NULL CHECK (reason IN ('damaged', 'spoiled', 'personal_use', 'other', 'recount')),
+      notes TEXT,
+      voided_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`)
+    await driver.exec('CREATE INDEX IF NOT EXISTS inventory_adjustments_date_idx ON inventory_adjustments (adjusted_on, created_at);')
+    await driver.exec('CREATE INDEX IF NOT EXISTS inventory_adjustments_size_idx ON inventory_adjustments (size_id);')
+    await driver.exec('CREATE INDEX IF NOT EXISTS inventory_adjustments_voided_idx ON inventory_adjustments (voided_at);')
+    await driver.exec(`CREATE TABLE IF NOT EXISTS adjustment_submissions (
+      id TEXT PRIMARY KEY,
+      adjustment_id TEXT NOT NULL REFERENCES inventory_adjustments(id) ON DELETE CASCADE,
+      payload_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`)
+    currentVersion = 5
+  }
+
   // Idempotently ensure owner_uid exists even on DBs that already migrated to user_version = 3
   await runSafeAlter(driver, 'ALTER TABLE sync_state ADD COLUMN owner_uid TEXT;')
 
@@ -160,11 +185,12 @@ export async function migrateLocalSchema(driver: LocalSqlDriver): Promise<number
 }
 
 export async function summarizeLocalData(driver: LocalSqlDriver): Promise<LocalDataSummary> {
-  const [prodRows, clientRows, orderRows, saleRows, sizeRows, pendingRows, failedRows, farmRows, syncRows] = await Promise.all([
+  const [prodRows, clientRows, orderRows, saleRows, adjRows, sizeRows, pendingRows, failedRows, farmRows, syncRows] = await Promise.all([
     driver.query<{ count: number }>('SELECT COUNT(DISTINCT produced_on) as count FROM production'),
     driver.query<{ count: number }>('SELECT COUNT(*) as count FROM clients'),
     driver.query<{ count: number }>('SELECT COUNT(*) as count FROM orders'),
     driver.query<{ count: number }>('SELECT COUNT(*) as count FROM sales'),
+    driver.query<{ count: number }>('SELECT COUNT(*) as count FROM inventory_adjustments'),
     driver.query<{ id: string, name: string, archived_at: string | null, default_price: number | null }>(
       'SELECT id, name, archived_at, default_price FROM sizes',
     ),
@@ -184,6 +210,7 @@ export async function summarizeLocalData(driver: LocalSqlDriver): Promise<LocalD
   const clients = Number(clientRows[0]?.count ?? 0)
   const orders = Number(orderRows[0]?.count ?? 0)
   const sales = Number(saleRows[0]?.count ?? 0)
+  const adjustments = Number(adjRows[0]?.count ?? 0)
   const pendingOutboxCount = Number(pendingRows[0]?.count ?? 0)
   const failedOutboxCount = Number(failedRows[0]?.count ?? 0)
 
@@ -192,6 +219,7 @@ export async function summarizeLocalData(driver: LocalSqlDriver): Promise<LocalD
     || clients > 0
     || orders > 0
     || sales > 0
+    || adjustments > 0
     || sizeCountChanged > 0
     || pendingOutboxCount > 0
     || failedOutboxCount > 0
@@ -203,6 +231,7 @@ export async function summarizeLocalData(driver: LocalSqlDriver): Promise<LocalD
     clients,
     orders,
     sales,
+    adjustments,
     customSizesCount: sizeCountChanged,
     pendingOutboxCount,
     failedOutboxCount,
@@ -384,6 +413,13 @@ export function formatFailedMutation(row: OutboxMutationRow, seq: number): Faile
     case 'update_farm_settings': {
       entityLabel = 'Farm Settings'
       detailLabel = payload.farmName || row.occurred_at.slice(0, 10)
+      break
+    }
+    case 'create_adjustment':
+    case 'void_adjustment': {
+      entityLabel = row.mutation_type === 'void_adjustment' ? 'Void Adjustment' : 'Stock Adjustment'
+      const dateStr = payload.adjustedOn || row.occurred_at.slice(0, 10)
+      detailLabel = payload.reason ? `${dateStr} • ${payload.reason}` : dateStr
       break
     }
   }
@@ -955,6 +991,52 @@ export async function applyRemoteChangesOps(
           ],
         )
       }
+      continue
+    }
+
+    // 7. Inventory Adjustments
+    if (
+      op === 'create_adjustment'
+      || op === 'void_adjustment'
+      || entityType === 'inventory_adjustments'
+    ) {
+      const adjId = d.id ?? d.adjustmentId ?? entityId
+      if (action === 'delete') {
+        await driver.exec('DELETE FROM adjustment_submissions WHERE adjustment_id = ?', [adjId])
+        await driver.exec('DELETE FROM inventory_adjustments WHERE id = ?', [adjId])
+      }
+      else if (op === 'void_adjustment' && d.deltaEggs === undefined && d.delta_eggs === undefined) {
+        await driver.exec(
+          'UPDATE inventory_adjustments SET voided_at = ?, updated_at = ? WHERE id = ?',
+          [d.voided_at ?? d.voidedAt ?? recordTime.slice(0, 10), recordTime, adjId],
+        )
+      }
+      else {
+        await driver.exec(
+          `INSERT INTO inventory_adjustments (id, adjusted_on, size_id, delta_eggs, reason, notes, voided_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             adjusted_on = excluded.adjusted_on,
+             size_id = excluded.size_id,
+             delta_eggs = excluded.delta_eggs,
+             reason = excluded.reason,
+             notes = excluded.notes,
+             voided_at = excluded.voided_at,
+             updated_at = excluded.updated_at`,
+          [
+            adjId,
+            d.adjusted_on ?? d.adjustedOn ?? recordTime.slice(0, 10),
+            d.size_id ?? d.sizeId,
+            Number(d.delta_eggs ?? d.deltaEggs),
+            d.reason,
+            d.notes ?? null,
+            d.voided_at ?? d.voidedAt ?? null,
+            d.created_at ?? d.createdAt ?? recordTime,
+            d.updated_at ?? d.updatedAt ?? recordTime,
+          ],
+        )
+      }
+      continue
     }
   }
 

@@ -15,7 +15,12 @@ import {
   restoreClient,
   updateClient,
 } from '../../core/repositories/clients'
-import { getInventory } from '../../core/repositories/inventory'
+import {
+  createAdjustment,
+  getInventory,
+  listAdjustments,
+  voidAdjustment,
+} from '../../core/repositories/inventory'
 import {
   cancelOrder,
   closeOrder,
@@ -264,6 +269,27 @@ const TABLE_DEFINITIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS sale_submissions (
     id TEXT PRIMARY KEY,
     sale_id TEXT NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+    payload_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS inventory_adjustments (
+    id TEXT PRIMARY KEY,
+    adjusted_on TEXT NOT NULL,
+    size_id TEXT NOT NULL REFERENCES sizes(id),
+    delta_eggs INTEGER NOT NULL CHECK (delta_eggs != 0 AND (reason = 'recount' OR delta_eggs < 0)),
+    reason TEXT NOT NULL CHECK (reason IN ('damaged', 'spoiled', 'personal_use', 'other', 'recount')),
+    notes TEXT,
+    voided_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS inventory_adjustments_date_idx ON inventory_adjustments (adjusted_on, created_at);`,
+  `CREATE INDEX IF NOT EXISTS inventory_adjustments_size_idx ON inventory_adjustments (size_id);`,
+  `CREATE INDEX IF NOT EXISTS inventory_adjustments_voided_idx ON inventory_adjustments (voided_at);`,
+  `CREATE TABLE IF NOT EXISTS adjustment_submissions (
+    id TEXT PRIMARY KEY,
+    adjustment_id TEXT NOT NULL REFERENCES inventory_adjustments(id) ON DELETE CASCADE,
     payload_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -888,6 +914,30 @@ async function handleRoute(
   if (method === 'GET' && normalizedPath === '/api/inventory') {
     return await getInventory(tenantDb)
   }
+  if (method === 'GET' && normalizedPath === '/api/inventory/adjustments') {
+    return await listAdjustments(tenantDb, {
+      includeVoided: query.includeVoided === 'true' || query.includeVoided === true,
+    })
+  }
+  if (method === 'POST' && normalizedPath === '/api/inventory/adjustments') {
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await createAdjustment(tenantDb!, body)
+      await recordOutboxMutation('create_adjustment', {
+        ...body,
+        id: result.adjustment.id,
+      })
+      return result
+    })
+  }
+  match = /^\/api\/inventory\/adjustments\/([^/]+)\/void$/.exec(normalizedPath)
+  if (method === 'POST' && match) {
+    const id = decodeURIComponent(match[1]!)
+    return await runSerializedAtomicMutation(driver, async () => {
+      const result = await voidAdjustment(tenantDb!, id)
+      await recordOutboxMutation('void_adjustment', { id })
+      return result
+    })
+  }
 
   throw new CoreApiError(404, 'not_found')
 }
@@ -907,6 +957,8 @@ async function exportFullSnapshot() {
     saleLines: sqliteDb.exec({ sql: 'SELECT * FROM sale_lines', rowMode: 'object', returnValue: 'resultRows' }),
     orders: sqliteDb.exec({ sql: 'SELECT * FROM orders', rowMode: 'object', returnValue: 'resultRows' }),
     orderLines: sqliteDb.exec({ sql: 'SELECT * FROM order_lines', rowMode: 'object', returnValue: 'resultRows' }),
+    inventoryAdjustments: sqliteDb.exec({ sql: 'SELECT * FROM inventory_adjustments', rowMode: 'object', returnValue: 'resultRows' }),
+    adjustmentSubmissions: sqliteDb.exec({ sql: 'SELECT * FROM adjustment_submissions', rowMode: 'object', returnValue: 'resultRows' }),
   }
 }
 
@@ -943,18 +995,20 @@ async function importFullSnapshot(
   sqliteDb.exec('BEGIN TRANSACTION;')
   try {
     sqliteDb.exec(`
+      DELETE FROM sale_submissions;
       DELETE FROM sale_lines;
       DELETE FROM sales;
-      DELETE FROM sale_submissions;
+      DELETE FROM adjustment_submissions;
+      DELETE FROM inventory_adjustments;
+      DELETE FROM order_submissions;
       DELETE FROM order_lines;
       DELETE FROM orders;
-      DELETE FROM order_submissions;
-      DELETE FROM production;
       DELETE FROM production_submissions;
-      DELETE FROM clients;
+      DELETE FROM production;
       DELETE FROM client_submissions;
-      DELETE FROM sizes;
+      DELETE FROM clients;
       DELETE FROM size_submissions;
+      DELETE FROM sizes;
       DELETE FROM farm_settings;
       DELETE FROM local_counters;
     `)
@@ -1130,6 +1184,36 @@ async function importFullSnapshot(
       })
     }
 
+    for (const a of snapshot.inventoryAdjustments || snapshot.inventory_adjustments || []) {
+      sqliteDb.exec({
+        sql: `INSERT INTO inventory_adjustments (id, adjusted_on, size_id, delta_eggs, reason, notes, voided_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        bind: [
+          a.id,
+          a.adjusted_on ?? a.adjustedOn,
+          a.size_id ?? a.sizeId,
+          Number(a.delta_eggs ?? a.deltaEggs),
+          a.reason,
+          a.notes ?? null,
+          a.voided_at ?? a.voidedAt ?? null,
+          a.created_at ?? a.createdAt ?? now,
+          a.updated_at ?? a.updatedAt ?? now,
+        ],
+      })
+    }
+
+    for (const as of snapshot.adjustmentSubmissions || snapshot.adjustment_submissions || []) {
+      sqliteDb.exec({
+        sql: `INSERT INTO adjustment_submissions (id, adjustment_id, payload_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        bind: [
+          as.id,
+          as.adjustment_id ?? as.adjustmentId,
+          as.payload_hash ?? as.payloadHash,
+          as.created_at ?? as.createdAt ?? now,
+          as.updated_at ?? as.updatedAt ?? now,
+        ],
+      })
+    }
+
     if (latestVersion > 0) {
       sqliteDb.exec({
         sql: `UPDATE sync_state SET last_pulled_version = ?, last_pulled_at = ?, needs_reconcile = 0, status = 'synced', last_error = NULL, owner_uid = COALESCE(?, owner_uid), updated_at = ? WHERE id = 'default'`,
@@ -1234,18 +1318,20 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         sqliteDb.exec('BEGIN TRANSACTION;')
         try {
           sqliteDb.exec(`
+            DELETE FROM sale_submissions;
             DELETE FROM sale_lines;
             DELETE FROM sales;
-            DELETE FROM sale_submissions;
+            DELETE FROM adjustment_submissions;
+            DELETE FROM inventory_adjustments;
+            DELETE FROM order_submissions;
             DELETE FROM order_lines;
             DELETE FROM orders;
-            DELETE FROM order_submissions;
-            DELETE FROM production;
             DELETE FROM production_submissions;
-            DELETE FROM clients;
+            DELETE FROM production;
             DELETE FROM client_submissions;
-            DELETE FROM sizes;
+            DELETE FROM clients;
             DELETE FROM size_submissions;
+            DELETE FROM sizes;
             DELETE FROM farm_settings;
             DELETE FROM local_counters;
             DELETE FROM outbox_mutations;

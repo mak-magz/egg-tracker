@@ -28,6 +28,9 @@ export function formatLocalDataSummaryItems(summary: LocalDataSummary | null): s
   if (summary.sales > 0) {
     items.push(`${summary.sales} sale${summary.sales === 1 ? '' : 's'}`)
   }
+  if ((summary.adjustments ?? 0) > 0) {
+    items.push(`${summary.adjustments} stock adjustment${summary.adjustments === 1 ? '' : 's'}`)
+  }
   if (summary.orders > 0) {
     items.push(`${summary.orders} order${summary.orders === 1 ? '' : 's'}`)
   }
