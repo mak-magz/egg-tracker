@@ -4,7 +4,7 @@
 
 export type SyncRejectionErrorCode = 'conflict' | 'not_found' | 'validation_failed'
 
-export type SyncEntityType = 'orders' | 'sales' | 'production' | 'sizes' | 'clients' | 'farm_settings'
+export type SyncEntityType = 'orders' | 'sales' | 'production' | 'sizes' | 'clients' | 'farm_settings' | 'inventory_adjustments'
 
 export interface SyncRejectionDescriptor {
   readonly errorCode: SyncRejectionErrorCode
@@ -226,6 +226,17 @@ export const SYNC_REJECTION_BY_TM_CODE: Readonly<Record<string, SyncRejectionDes
     reason: 'date_conflict',
     errorMessage: 'Delivery date cannot be earlier than the order date.',
   },
+  TM057: {
+    errorCode: 'validation_failed',
+    reason: 'invalid_adjustment',
+    errorMessage: 'Adjustment quantity or reason is invalid.',
+  },
+  TM058: {
+    errorCode: 'validation_failed',
+    reason: 'notes_required',
+    errorMessage: 'Add a short note explaining this loss.',
+  },
+  TM059: NOT_FOUND_DESCRIPTOR,
 }
 
 const ORDER_META: SyncMutationMeta = {
@@ -265,6 +276,12 @@ const FARM_SETTINGS_META: SyncMutationMeta = {
   staticRef: 'farm:default',
 }
 
+const ADJUSTMENT_META: SyncMutationMeta = {
+  entityType: 'inventory_adjustments',
+  refPrefix: 'adjustment',
+  idKeys: ['p_adjustment_id', 'adjustmentId', 'id'],
+}
+
 export const SYNC_MUTATION_META: Readonly<Record<string, SyncMutationMeta>> = {
   create_order: ORDER_META,
   update_order: ORDER_META,
@@ -288,6 +305,8 @@ export const SYNC_MUTATION_META: Readonly<Record<string, SyncMutationMeta>> = {
   archive_client: CLIENT_META,
   restore_client: CLIENT_META,
   update_farm_settings: FARM_SETTINGS_META,
+  create_adjustment: ADJUSTMENT_META,
+  void_adjustment: ADJUSTMENT_META,
 }
 
 export function resolveSyncRejectionDescriptor(code: string): SyncRejectionDescriptor {
@@ -408,7 +427,7 @@ export const OUTBOX_ERROR_RULES: readonly OutboxErrorRule[] = [
     preferCleanText: true,
   },
   {
-    codes: ['TM011', 'TM023', 'TM027', 'TM044', 'TM003'],
+    codes: ['TM011', 'TM023', 'TM027', 'TM044', 'TM003', 'TM059'],
     substrings: ['not found', 'no production record', 'unknown size', 'unknown client', 'unknown sale', 'unknown order', 'unknown record'],
     errorCode: 'not_found',
     errorMessage: 'The referenced record could not be found in the cloud.',
@@ -419,6 +438,7 @@ export const OUTBOX_VALIDATION_CODES: ReadonlySet<string> = new Set([
   'TM001', 'TM002', 'TM004', 'TM005', 'TM006', 'TM007', 'TM008',
   'TM012', 'TM014', 'TM017', 'TM018', 'TM019',
   'TM028', 'TM029', 'TM030', 'TM031', 'TM032', 'TM033',
+  'TM057', 'TM058',
 ])
 
 export const OUTBOX_VALIDATION_MESSAGE_BY_CODE: Readonly<Record<string, string>> = {
@@ -435,6 +455,8 @@ export const OUTBOX_VALIDATION_MESSAGE_BY_CODE: Readonly<Record<string, string>>
   TM031: 'Price per tray is invalid.',
   TM032: 'Delivery requires an active, available client.',
   TM033: 'Selected egg size is not available or has been archived.',
+  TM057: 'Adjustment quantity or reason is invalid.',
+  TM058: 'Add a short note explaining this loss.',
 }
 
 export const OUTBOX_DUPLICATE_RULE: OutboxErrorRule = {

@@ -44,11 +44,29 @@ export function formatQty(eggs: number, eggsPerTray: number, locale?: string): s
 }
 
 /**
- * formatQty for a figure that may be negative (Inventory on-hand when sales are ahead of production).
+ * formatQty for a figure that may be negative (Inventory on-hand when sales/adjustments are ahead of production).
  * formatQty throws on a negative, so this prefixes `-` to the formatted magnitude: `-2 trays`, `-1 egg`.
+ * Compound quantities (trays + loose) are parenthesized so `-1 tray + 5` isn't misread: `-(1 tray + 5)`.
  */
 export function formatQtySigned(eggs: number, eggsPerTray: number, locale?: string): string {
-  return eggs < 0 ? `-${formatQty(-eggs, eggsPerTray, locale)}` : formatQty(eggs, eggsPerTray, locale)
+  if (eggs < 0) {
+    const mag = formatQty(-eggs, eggsPerTray, locale)
+    return mag.includes(' + ') ? `-(${mag})` : `-${mag}`
+  }
+  return formatQty(eggs, eggsPerTray, locale)
+}
+
+/**
+ * Signed delta formatter for stock adjustments: always prefixes `+` for positive deltas and `-` for negative,
+ * wrapping compound magnitudes in parentheses (`+(1 tray + 5)`, `-(1 tray + 5)`), and `0 eggs` for zero.
+ */
+export function formatQtyDelta(eggs: number, eggsPerTray: number, locale?: string): string {
+  if (eggs === 0) return formatQty(0, eggsPerTray, locale)
+  if (eggs > 0) {
+    const mag = formatQty(eggs, eggsPerTray, locale)
+    return mag.includes(' + ') ? `+(${mag})` : `+${mag}`
+  }
+  return formatQtySigned(eggs, eggsPerTray, locale)
 }
 
 /**

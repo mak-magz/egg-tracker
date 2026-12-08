@@ -808,6 +808,26 @@ export type Database = {
         Returns: Json
       }
       get_inventory: { Args: { p_tenant_id: string }; Returns: Json }
+      list_adjustments: {
+        Args: { p_include_voided?: boolean; p_tenant_id: string }
+        Returns: Json
+      }
+      create_adjustment: {
+        Args: {
+          p_adjusted_on: string
+          p_delta_eggs: number
+          p_notes?: string | null
+          p_reason: string
+          p_size_id: string
+          p_submission_id: string
+          p_tenant_id: string
+        }
+        Returns: Json
+      }
+      void_adjustment: {
+        Args: { p_adjustment_id: string; p_tenant_id: string }
+        Returns: Json
+      }
       get_on_hand: {
         Args: { p_size_ids?: string[]; p_tenant_id: string }
         Returns: Json

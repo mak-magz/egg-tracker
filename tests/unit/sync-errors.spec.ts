@@ -95,8 +95,8 @@ describe('resolveSyncRejectionDescriptor', () => {
 })
 
 describe('resolveSyncEntityRef', () => {
-  it('covers all 22 mutation types in SYNC_MUTATION_META', () => {
-    expect(Object.keys(SYNC_MUTATION_META)).toHaveLength(22)
+  it('covers all 24 mutation types in SYNC_MUTATION_META', () => {
+    expect(Object.keys(SYNC_MUTATION_META)).toHaveLength(24)
   })
 
   it('extracts entityRef for order mutations', () => {

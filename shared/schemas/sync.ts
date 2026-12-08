@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { compareIsoDates, isIsoDate, maxLoggableDate } from '../utils/local-date'
 
 const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -117,6 +118,31 @@ export const farmSnapshotSchema = z.object({
     eggs: snapshotLineEggsSchema,
     pricePerTray: positivePriceSchema,
     lineTotal: z.number().finite().min(0).max(1_000_000_000),
+  })).max(20_000).optional().default([]),
+  inventoryAdjustments: z.array(z.object({
+    id: idStringSchema,
+    adjustedOn: calendarDateSchema.refine(
+      d => isIsoDate(d) && compareIsoDates(d, maxLoggableDate(new Date())) <= 0,
+      { message: 'Date cannot be in the future.' },
+    ),
+    sizeId: idStringSchema,
+    deltaEggs: z.number().int().min(-1_000_000).max(1_000_000).refine(n => n !== 0),
+    reason: z.enum(['damaged', 'spoiled', 'personal_use', 'other', 'recount']),
+    notes: z.string().max(500).nullable().optional(),
+    voidedAt: z.string().max(64).nullable().optional(),
+    createdAt: z.string().max(64).optional(),
+    updatedAt: z.string().max(64).optional(),
+  }).refine(
+    a => a.reason === 'recount' || a.deltaEggs < 0,
+    { message: 'Loss adjustments must be negative.' },
+  ).refine(
+    a => a.reason !== 'other' || Boolean(a.notes && a.notes.trim().length > 0),
+    { message: 'Add a short note explaining this loss.' },
+  )).max(20_000).optional().default([]),
+  adjustmentSubmissions: z.array(z.object({
+    id: idStringSchema,
+    adjustmentId: idStringSchema,
+    payloadHash: z.string().trim().min(1).max(128),
   })).max(20_000).optional().default([]),
   localCounters: z.array(z.object({
     id: idStringSchema,
@@ -322,6 +348,31 @@ const updateFarmSettingsPayloadSchema = z.object({
   { message: 'At least one farm setting field is required' },
 )
 
+const createAdjustmentPayloadSchema = z.object({
+  id: idStringSchema.optional(),
+  adjustmentId: idStringSchema.optional(),
+  submissionId: idStringSchema.optional(),
+  adjustedOn: calendarDateSchema,
+  sizeId: idStringSchema,
+  deltaEggs: z.number().int().min(-1_000_000).max(1_000_000).refine(n => n !== 0, 'Adjustment cannot be zero.'),
+  reason: z.enum(['damaged', 'spoiled', 'personal_use', 'other', 'recount']),
+  notes: z.string().trim().max(500).nullable().optional(),
+}).refine(
+  p => Boolean(p.id || p.adjustmentId || p.submissionId),
+  { message: 'Adjustment or submission ID is required' },
+).refine(
+  p => p.reason !== 'other' || Boolean(p.notes && p.notes.trim().length > 0),
+  { message: 'Add a short note explaining this loss.' },
+).refine(
+  p => p.reason === 'recount' || p.deltaEggs < 0,
+  { message: 'Loss adjustments must be negative.' },
+)
+
+const voidAdjustmentPayloadSchema = z.object({
+  id: idStringSchema.optional(),
+  adjustmentId: idStringSchema.optional(),
+}).refine(p => Boolean(p.id || p.adjustmentId), { message: 'Adjustment ID is required' })
+
 function mutationOption<TType extends string, TPayload extends z.ZodTypeAny>(type: TType, payload: TPayload) {
   return z.object({
     id: idStringSchema,
@@ -355,6 +406,8 @@ export const syncPushMutationSchema = z.discriminatedUnion('type', [
   mutationOption('restore_size', sizeIdOnlyPayloadSchema),
   mutationOption('reorder_sizes', reorderSizesPayloadSchema),
   mutationOption('update_farm_settings', updateFarmSettingsPayloadSchema),
+  mutationOption('create_adjustment', createAdjustmentPayloadSchema),
+  mutationOption('void_adjustment', voidAdjustmentPayloadSchema),
 ])
 
 export const syncPushRequestSchema = z.object({

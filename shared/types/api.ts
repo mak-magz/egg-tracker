@@ -275,6 +275,44 @@ export interface InventorySize extends FarmSize { onHandEggs: number, owedEggs: 
  */
 export interface InventoryResponse { hasAny: boolean, sizes: InventorySize[] }
 
+// ---- Inventory adjustments (docs/features/14-inventory-adjustments.md §3.3) ----
+export type InventoryAdjustmentReason = 'damaged' | 'spoiled' | 'personal_use' | 'other' | 'recount'
+
+export interface InventoryAdjustment {
+  id: string
+  adjustedOn: IsoDate
+  sizeId: string
+  deltaEggs: number
+  reason: InventoryAdjustmentReason
+  notes: string | null
+  voidedAt: IsoDate | null
+  createdAt: string
+}
+
+export interface ListAdjustmentsResponse {
+  hasAny: boolean
+  adjustments: InventoryAdjustment[]
+}
+
+export interface CreateAdjustmentRequest {
+  submissionId: string
+  adjustedOn: IsoDate
+  sizeId: string
+  deltaEggs: number
+  reason: InventoryAdjustmentReason
+  notes?: string | null
+}
+
+export interface CreateAdjustmentResponse {
+  adjustment: InventoryAdjustment
+  replayed: boolean
+}
+
+export interface VoidAdjustmentResponse {
+  adjustment: InventoryAdjustment
+  changed: boolean
+}
+
 // ---- Orders (docs/features/05-orders.md §3.3) ----
 export type OrderStatus = 'requested' | 'confirmed' | 'ready' | 'partially_fulfilled' | 'fulfilled' | 'cancelled'
 /** The three statuses an owner may set by hand (AC21). Everything else is set by deliveries, Close short or Cancel. */
@@ -389,6 +427,7 @@ export interface LocalDataSummary {
   clients: number
   orders: number
   sales: number
+  adjustments?: number
   customSizesCount: number
   pendingOutboxCount: number
   failedOutboxCount: number
