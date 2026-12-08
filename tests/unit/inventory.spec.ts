@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { inventoryTotals, shortByEggs } from '../../shared/utils/inventory'
-import { formatQtySigned } from '../../shared/utils/quantity'
+import { formatQtyDelta, formatQtySigned } from '../../shared/utils/quantity'
 import { INVENTORY_COPY, eggsOnHandLine } from '../../app/utils/inventory-copy'
 
 describe('inventoryTotals', () => {
@@ -40,10 +40,29 @@ describe('formatQtySigned', () => {
     expect(formatQtySigned(360, 30)).toBe('12 trays')
     expect(formatQtySigned(45, 30)).toBe('1 tray + 15')
   })
-  it('prefixes a minus instead of throwing on negatives', () => {
+  it('prefixes a minus instead of throwing on negatives and parenthesizes compound magnitudes', () => {
     expect(formatQtySigned(-60, 30)).toBe('-2 trays')
     expect(formatQtySigned(-1, 30)).toBe('-1 egg')
-    expect(formatQtySigned(-45, 30)).toBe('-1 tray + 15')
+    expect(formatQtySigned(-15, 30)).toBe('-15 eggs')
+    expect(formatQtySigned(-45, 30)).toBe('-(1 tray + 15)')
+    expect(formatQtySigned(-35, 30)).toBe('-(1 tray + 5)')
+  })
+})
+
+describe('formatQtyDelta', () => {
+  it('formats zero without a sign', () => {
+    expect(formatQtyDelta(0, 30)).toBe('0 eggs')
+  })
+  it('prefixes + for positives and parenthesizes compound magnitudes', () => {
+    expect(formatQtyDelta(15, 30)).toBe('+15 eggs')
+    expect(formatQtyDelta(1, 30)).toBe('+1 egg')
+    expect(formatQtyDelta(60, 30)).toBe('+2 trays')
+    expect(formatQtyDelta(35, 30)).toBe('+(1 tray + 5)')
+  })
+  it('matches formatQtySigned for negatives', () => {
+    expect(formatQtyDelta(-15, 30)).toBe('-15 eggs')
+    expect(formatQtyDelta(-60, 30)).toBe('-2 trays')
+    expect(formatQtyDelta(-35, 30)).toBe('-(1 tray + 5)')
   })
 })
 
@@ -54,8 +73,8 @@ describe('inventory copy', () => {
     expect(INVENTORY_COPY.owedSize).toBe('Owed on orders')
     expect(INVENTORY_COPY.inactiveBadge).toBe('Inactive size')
     expect(INVENTORY_COPY.shortBy('2 trays')).toBe('Short by 2 trays')
-    expect(INVENTORY_COPY.negativeNote).toBe('Sales are ahead of logged production')
-    expect(INVENTORY_COPY.footnote).toBe('On hand is good eggs produced minus eggs sold. Owed eggs are shown for information and are not taken off.')
+    expect(INVENTORY_COPY.negativeNote).toBe('Stock is below zero — check logged production, sales, or adjustments')
+    expect(INVENTORY_COPY.footnote).toBe('On hand is good eggs produced minus eggs sold, plus or minus stock adjustments. Owed eggs are shown for information and are not taken off.')
     expect(INVENTORY_COPY.emptyTitle).toBe('No inventory yet')
     expect(INVENTORY_COPY.emptyBody).toBe('Log production to see stock.')
     expect(INVENTORY_COPY.emptyAction).toBe('Go to Production')
