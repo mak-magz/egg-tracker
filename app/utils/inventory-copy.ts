@@ -1,6 +1,8 @@
 // UI copy for the Inventory screen (feature 06 §2.5 "Copy", feature 14 §2.5 "Copy Table").
 // One place, so every part says the same thing.
 
+import { formatQtyDelta } from '#shared/utils/quantity'
+
 export const INVENTORY_COPY = {
   title: 'Inventory',
   totalTitle: 'Total on hand',
@@ -102,4 +104,19 @@ export function signedEggsLabel(eggs: number, locale?: string): string {
   if (eggs === 0) return eggsCountLabel(0, locale)
   const sign = eggs > 0 ? '+' : '-'
   return `${sign}${eggsCountLabel(eggs, locale)}`
+}
+
+export interface DeltaParts {
+  primary: string
+  eggs: string | null
+}
+
+/**
+ * Formats a stock-adjustment delta into its tray-first representation and, when at least one full tray
+ * is involved, the raw signed egg count (avoiding `-4 eggs | -4 eggs` when only loose eggs changed).
+ */
+export function formatDeltaParts(deltaEggs: number, eggsPerTray: number, locale?: string): DeltaParts {
+  const primary = formatQtyDelta(deltaEggs, eggsPerTray, locale)
+  if (Math.abs(deltaEggs) < eggsPerTray) return { primary, eggs: null }
+  return { primary, eggs: signedEggsLabel(deltaEggs, locale) }
 }

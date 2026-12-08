@@ -13,10 +13,10 @@ import type {
   InventorySize,
   IsoDate,
 } from '#shared/types/api'
-import { formatQtyDelta, formatQtySigned, toEggs } from '#shared/utils/quantity'
+import { formatQtySigned, toEggs } from '#shared/utils/quantity'
 import type { QuantityValue } from '~/components/QuantityInput.vue'
 import type { SizeChipOption } from '~/components/SizeChipPicker.vue'
-import { INVENTORY_COPY, eggsCountLabel, signedEggsLabel } from '~/utils/inventory-copy'
+import { INVENTORY_COPY, eggsCountLabel, formatDeltaParts } from '~/utils/inventory-copy'
 import { sheetUi } from '~/utils/sheet-ui'
 
 type AdjustMode = 'loss' | 'recount'
@@ -130,6 +130,7 @@ const enteredEggs = computed(() => {
 const looseTooHigh = computed(() => (qty.value.loose ?? 0) >= props.eggsPerTray)
 
 const recountDelta = computed(() => enteredEggs.value - currentOnHandEggs.value)
+const recountDeltaParts = computed(() => formatDeltaParts(recountDelta.value, props.eggsPerTray))
 
 const deltaEggs = computed(() => (mode.value === 'loss' ? -enteredEggs.value : recountDelta.value))
 
@@ -403,7 +404,14 @@ function onUpdateOpen(value: boolean) {
                 :name="recountDelta > 0 ? 'i-lucide-trending-up' : 'i-lucide-trending-down'"
                 class="size-4 shrink-0"
               />
-              <span>{{ formatQtyDelta(recountDelta, eggsPerTray) }} ({{ signedEggsLabel(recountDelta) }})</span>
+              <span>{{ recountDeltaParts.primary }}</span>
+              <template v-if="recountDeltaParts.eggs">
+                <span
+                  aria-hidden="true"
+                  class="font-normal text-primary"
+                >|</span>
+                <span>{{ recountDeltaParts.eggs }}</span>
+              </template>
             </span>
           </div>
 

@@ -4,9 +4,8 @@
 -->
 <script setup lang="ts">
 import type { InventoryAdjustment } from '#shared/types/api'
-import { formatQtyDelta } from '#shared/utils/quantity'
 import { formatShortDate } from '~/utils/day-label'
-import { INVENTORY_COPY, eggsCountLabel, signedEggsLabel } from '~/utils/inventory-copy'
+import { INVENTORY_COPY, eggsCountLabel, formatDeltaParts } from '~/utils/inventory-copy'
 
 const props = defineProps<{
   adjustment: InventoryAdjustment | null
@@ -27,10 +26,9 @@ watch([open, () => props.adjustment], ([isOpen]) => {
 })
 
 const sizeName = computed(() => (props.adjustment ? sizeById(props.adjustment.sizeId).name : ''))
-const deltaLabel = computed(() => {
-  if (!props.adjustment) return ''
-  return `${formatQtyDelta(props.adjustment.deltaEggs, props.eggsPerTray)} (${signedEggsLabel(props.adjustment.deltaEggs)})`
-})
+const deltaParts = computed(() => (
+  props.adjustment ? formatDeltaParts(props.adjustment.deltaEggs, props.eggsPerTray) : null
+))
 const reasonText = computed(() => (props.adjustment ? INVENTORY_COPY.reasons[props.adjustment.reason] : ''))
 const impactText = computed(() => {
   if (!props.adjustment) return ''
@@ -85,8 +83,18 @@ function onUpdateOpen(value: boolean) {
         <p class="font-semibold text-highlighted">
           {{ sizeName }} · {{ reasonText }} · {{ formatShortDate(adjustment.adjustedOn, today) }}
         </p>
-        <p class="mt-0.5 font-bold tabular-nums text-default">
-          {{ deltaLabel }}
+        <p
+          v-if="deltaParts"
+          class="mt-0.5 font-bold tabular-nums text-default"
+        >
+          <span>{{ deltaParts.primary }}</span>
+          <template v-if="deltaParts.eggs">
+            <span
+              aria-hidden="true"
+              class="mx-1.5 font-normal text-primary"
+            >|</span>
+            <span>{{ deltaParts.eggs }}</span>
+          </template>
         </p>
       </div>
       <p class="font-medium text-highlighted">

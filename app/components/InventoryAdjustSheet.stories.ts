@@ -145,7 +145,7 @@ export const RecountOffline: Story = {
     await userEvent.clear(looseInput)
     await userEvent.type(looseInput, '10')
 
-    await d.findByText(/-20 eggs \(-20 eggs\)/)
+    await d.findByText('-20 eggs')
   },
 }
 

@@ -6,9 +6,8 @@
 <script setup lang="ts">
 import { useElementSize } from '@vueuse/core'
 import type { InventoryAdjustment, InventoryAdjustmentReason, IsoDate } from '#shared/types/api'
-import { formatQtyDelta } from '#shared/utils/quantity'
 import { formatShortDate } from '~/utils/day-label'
-import { INVENTORY_COPY, signedEggsLabel } from '~/utils/inventory-copy'
+import { INVENTORY_COPY, formatDeltaParts } from '~/utils/inventory-copy'
 import { sizeColor } from '~/utils/size-colors'
 
 const props = withDefaults(defineProps<{
@@ -48,8 +47,8 @@ function reasonColor(reason: InventoryAdjustmentReason): 'neutral' | 'warning' |
   return 'neutral'
 }
 
-function deltaText(deltaEggs: number): string {
-  return `${formatQtyDelta(deltaEggs, props.eggsPerTray)} (${signedEggsLabel(deltaEggs)})`
+function deltaParts(deltaEggs: number) {
+  return formatDeltaParts(deltaEggs, props.eggsPerTray)
 }
 </script>
 
@@ -184,7 +183,15 @@ function deltaText(deltaEggs: number): string {
                 adj.voidedAt ? 'line-through text-muted' : adj.deltaEggs > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400',
               ]"
             >
-              {{ deltaText(adj.deltaEggs) }}
+              <span>{{ deltaParts(adj.deltaEggs).primary }}</span>
+              <template v-if="deltaParts(adj.deltaEggs).eggs">
+                <span
+                  aria-hidden="true"
+                  class="mx-1.5 font-normal"
+                  :class="adj.voidedAt ? 'text-muted' : 'text-primary'"
+                >|</span>
+                <span>{{ deltaParts(adj.deltaEggs).eggs }}</span>
+              </template>
             </td>
             <td class="max-w-[260px] px-4 py-3 text-sm text-muted">
               <span class="line-clamp-2 wrap-anywhere">{{ adj.notes || '—' }}</span>
@@ -260,7 +267,15 @@ function deltaText(deltaEggs: number): string {
             adj.voidedAt ? 'line-through text-muted' : adj.deltaEggs > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400',
           ]"
         >
-          {{ deltaText(adj.deltaEggs) }}
+          <span>{{ deltaParts(adj.deltaEggs).primary }}</span>
+          <template v-if="deltaParts(adj.deltaEggs).eggs">
+            <span
+              aria-hidden="true"
+              class="mx-1.5 font-normal"
+              :class="adj.voidedAt ? 'text-muted' : 'text-primary'"
+            >|</span>
+            <span>{{ deltaParts(adj.deltaEggs).eggs }}</span>
+          </template>
         </p>
 
         <p
