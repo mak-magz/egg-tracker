@@ -66,6 +66,10 @@ Configured once in `app/app.config.ts` and `app/assets/css/main.css`:
 - **Read-only detail views** (`SaleDetail`, `OrderDetail`): Render `UModal` with `:ui="detailUi()"`. Bottom sheet below `md`; full-height `480px` right-hand slide-over at `md+` so list scroll/filters persist underneath and client PII never enters the URL.
 - **Discard & destructive confirmations**: Confirm only when unsaved input would be lost (`ConfirmDiscardDialog.vue`) or an irreversible/high-impact domain change occurs (`SaleVoidDialog.vue`, `ProductionDeleteDialog.vue`, `CancelOrderDialog.vue`, `StockShortfallDialog.vue`).
 
+### Interactive Cards (`app/pages/farm/index.vue`, `InventorySizeCard.vue`)
+- **Clickable KPI / summary cards**: Render as `<NuxtLink>` or `<button type="button">` (`w-full text-left`) with `rounded-2xl bg-default border border-default/70 hover:border-primary/40 shadow-xs hover:shadow-md transition-all duration-200` and a `primary` focus ring (`focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary`).
+- **Action cues**: Use `text-muted group-hover:text-primary` (or `text-primary`) with a subtle `group-hover:translate-x-0.5` chevron/arrow icon. Non-interactive cards (e.g., archived 0-stock sizes) stay `<div role="group">` with no pointer cursor, hover lift, or action cue.
+
 ---
 
 ## 5. Domain Components & Copy Rules
@@ -94,7 +98,7 @@ Farm screens read and mutate local SQLite WASM in OPFS (`app/local/worker.ts`) a
 
 ## 7. Accessibility & Storybook Workflow
 
-- **Upfront component lookup**: Before implementing new screens (`app/pages/**`) or changing shared components (`app/components/**`), inspect existing components and their story variants via the `storybook` MCP (`docs-list`, `docs-show`, `docs-show-story`, `stories-find-by-component`) when Storybook is running, or fall back to `references/component-catalog.md` and colocated `*.stories.ts` files. Use `bunx storybook skills ...` (never `npx`) when running Storybook CLI skill commands.
+- **Upfront component & pattern lookup**: Before implementing new screens (`app/pages/**`) or changing shared components (`app/components/**`), inspect existing components and their story variants via the `storybook` MCP (`docs-list`, `docs-show`, `docs-show-story`, `stories-find-by-component`) when Storybook is running, or fall back to `references/component-catalog.md` and colocated `*.stories.ts` files. Also check sibling pages/components in `app/pages/farm/**` and `app/components/**` for matching interaction patterns (cards, hover/focus states, action cues). Use `bunx storybook skills ...` (never `npx`) when running Storybook CLI skill commands.
 - **Story coverage & verification**: Every component under `app/components/**/*.vue` has a paired `*.stories.ts` file covering key visual states (default, empty, error, mobile) and `play` assertions where interactive; update `references/component-catalog.md` whenever a component is added or renamed. After changes to `app/components/**`, `*.stories.ts`, or shared theme/overlay utils, verify with `storybook` MCP `test-run` (`changed: true` / `files`) when Storybook is running or targeted `bunx vitest run --project storybook <affected-story-files>` otherwise; run full `bun run test:storybook` and `bun run build-storybook` for `.storybook/**` or shared theme/plugin changes.
 - **Accessibility**: Tap targets `≥ 44px`, visible `<label>` / `UFormField` on every input, status never shown by color alone (pair icon + text label), `motion-reduce:*` respected on animations, and readable contrast in outdoor sunlight.
 
