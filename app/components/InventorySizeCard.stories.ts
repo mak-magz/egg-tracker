@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook-vue/nuxt'
+import { expect, fn, userEvent } from 'storybook/test'
 import InventorySizeCard from './InventorySizeCard.vue'
 import { setStorybookFarm, withStorybookSetup } from '../../.storybook/story-helpers'
 
@@ -8,6 +9,7 @@ const meta: Meta<typeof InventorySizeCard> = {
   tags: ['autodocs'],
   args: {
     eggsPerTray: 30,
+    onAdjust: fn(),
     size: {
       id: 'size-large',
       name: 'Large',
@@ -29,7 +31,13 @@ const meta: Meta<typeof InventorySizeCard> = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const InStock: Story = {}
+export const InStock: Story = {
+  play: async ({ canvas, args }) => {
+    const btn = canvas.getByRole('button', { name: 'Adjust Large' })
+    await userEvent.click(btn)
+    await expect(args.onAdjust).toHaveBeenCalledWith('size-large')
+  },
+}
 
 export const ShortOnOrders: Story = {
   args: {
@@ -76,6 +84,26 @@ export const ActiveZeroStock: Story = {
   },
 }
 
+export const ArchivedWithNonZeroStock: Story = {
+  args: {
+    size: {
+      id: 'size-peewee',
+      name: 'Peewee',
+      sortOrder: 4,
+      colorSlot: 4,
+      active: false,
+      defaultPrice: 175,
+      onHandEggs: 30,
+      owedEggs: 0,
+    },
+  },
+  play: async ({ canvas, args }) => {
+    const btn = canvas.getByRole('button', { name: 'Adjust Peewee' })
+    await userEvent.click(btn)
+    await expect(args.onAdjust).toHaveBeenCalledWith('size-peewee')
+  },
+}
+
 export const ArchivedWithZeroStock: Story = {
   args: {
     size: {
@@ -88,6 +116,9 @@ export const ArchivedWithZeroStock: Story = {
       onHandEggs: 0,
       owedEggs: 0,
     },
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.queryByRole('button', { name: /Adjust/ })).toBeNull()
   },
 }
 

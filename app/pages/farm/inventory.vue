@@ -1,18 +1,28 @@
 <!--
-  Inventory (feature 06). Design: docs/design/source/template.html (screen `inventory`), with the deviations in
-  §2.5 (no Sellable, true negatives, owed in words). Read-only; loads on mount and when the tab becomes visible
-  again, always through skeletons so no stale figure shows (AC16, AC18). No primaryAction (no FAB here).
+  Inventory (feature 06, feature 14). Design: docs/design/source/template.html (screen `inventory`), with the
+  deviations in §2.5 (no Sellable, true negatives, owed in words) plus stock adjustments (Log loss / Recount stock,
+  Adjustment history, and Void confirmation). Loads on mount and when the tab becomes visible again.
 -->
 <script setup lang="ts">
+import type { InventoryAdjustment, IsoDate } from '#shared/types/api'
 import { inventoryTotals } from '#shared/utils/inventory'
+import { INVENTORY_COPY } from '~/utils/inventory-copy'
+import { createTodayTracker } from '~/utils/today-tracker'
 
 const { eggsPerTray } = useFarm()
 const inv = useInventory()
+const toast = useToast()
+
+const tracker = createTodayTracker()
+const today = ref<IsoDate>(tracker.current)
 
 onMounted(() => void inv.load())
 
 function onVisible() {
-  if (document.visibilityState === 'visible') void inv.load()
+  if (document.visibilityState === 'visible') {
+    if (tracker.refresh()) today.value = tracker.current
+    void inv.load()
+  }
 }
 onMounted(() => document.addEventListener('visibilitychange', onVisible))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible))
@@ -22,6 +32,39 @@ const totals = computed(() => inventoryTotals(sizes.value))
 const isEmpty = computed(() => inv.status.value === 'ready' && !inv.data.value?.hasAny)
 const showContent = computed(() => inv.status.value === 'ready' && !!inv.data.value?.hasAny && !!eggsPerTray.value)
 const isLoading = computed(() => inv.status.value === 'loading' || (inv.status.value === 'ready' && !eggsPerTray.value && !isEmpty.value))
+
+const adjustOpen = ref(false)
+const adjustSizeId = ref<string | null>(null)
+
+function openAdjust(sizeId: string | null = null) {
+  if (tracker.refresh()) today.value = tracker.current
+  adjustSizeId.value = sizeId
+  adjustOpen.value = true
+}
+
+function onAdjustmentSaved(mode: 'loss' | 'recount') {
+  toast.add({
+    title: mode === 'loss' ? INVENTORY_COPY.toastLoss : INVENTORY_COPY.toastRecount,
+    color: 'success',
+    icon: 'i-lucide-check-circle',
+  })
+}
+
+const voidOpen = ref(false)
+const voidTarget = ref<InventoryAdjustment | null>(null)
+
+function openVoidDialog(adjustment: InventoryAdjustment) {
+  voidTarget.value = adjustment
+  voidOpen.value = true
+}
+
+function onAdjustmentVoided() {
+  toast.add({
+    title: INVENTORY_COPY.toastVoided,
+    color: 'success',
+    icon: 'i-lucide-check-circle',
+  })
+}
 </script>
 
 <template>
@@ -78,23 +121,69 @@ const isLoading = computed(() => inv.status.value === 'loading' || (inv.status.v
     </div>
 
     <template v-else-if="showContent && eggsPerTray">
+      <div class="flex justify-end">
+        <UButton
+          size="xl"
+          color="primary"
+          icon="i-lucide-sliders-horizontal"
+          :label="INVENTORY_COPY.adjustStock"
+          class="min-h-11 w-full justify-center sm:w-auto"
+          @click="openAdjust(null)"
+        />
+      </div>
+
       <InventoryTotalCard
         :on-hand-eggs="totals.onHandEggs"
         :owed-eggs="totals.owedEggs"
         :eggs-per-tray="eggsPerTray"
         class="mx-auto w-full max-w-[720px]"
       />
+
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <InventorySizeCard
           v-for="size in sizes"
           :key="size.id"
           :size="size"
           :eggs-per-tray="eggsPerTray"
+          @adjust="openAdjust($event)"
         />
       </div>
+
       <p class="mx-auto max-w-[560px] text-center text-sm text-muted">
         {{ INVENTORY_COPY.footnote }}
       </p>
+
+      <InventoryAdjustmentList
+        class="mt-6"
+        :adjustments="inv.adjustments.value"
+        :has-any="inv.adjustmentsHasAny.value"
+        :eggs-per-tray="eggsPerTray"
+        :today="today"
+        :include-voided="inv.includeVoided.value"
+        :loading="inv.adjustmentsStatus.value === 'loading'"
+        :pending-void-ids="inv.pendingVoidIds.value"
+        @update:include-voided="inv.setIncludeVoided($event)"
+        @void="openVoidDialog($event)"
+      />
+
+      <InventoryAdjustSheet
+        v-model:open="adjustOpen"
+        :sizes="sizes"
+        :eggs-per-tray="eggsPerTray"
+        :today="today"
+        :initial-size-id="adjustSizeId"
+        :create-adjustment="inv.createAdjustment"
+        @saved="onAdjustmentSaved"
+      />
+
+      <InventoryAdjustVoidDialog
+        v-model:open="voidOpen"
+        :adjustment="voidTarget"
+        :eggs-per-tray="eggsPerTray"
+        :today="today"
+        :void-adjustment="inv.voidAdjustment"
+        @voided="onAdjustmentVoided"
+      />
     </template>
   </div>
 </template>

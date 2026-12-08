@@ -8,6 +8,9 @@ import { shortByEggs } from '#shared/utils/inventory'
 import { formatQty, formatQtySigned } from '#shared/utils/quantity'
 
 const props = defineProps<{ size: InventorySize, eggsPerTray: number }>()
+const emit = defineEmits<{ adjust: [sizeId: string] }>()
+
+const canAdjust = computed(() => props.size.active || props.size.onHandEggs !== 0)
 
 const trays = computed(() => formatQtySigned(props.size.onHandEggs, props.eggsPerTray))
 const eggsLine = computed(() => eggsOnHandLine(props.size.onHandEggs))
@@ -96,39 +99,56 @@ const color = computed(() => sizeColor(props.size.colorSlot))
       </div>
     </div>
 
-    <!-- Footer: Owed status & Short alert -->
+    <!-- Footer: Owed status & Short alert + Adjust quick action -->
     <div
-      class="mt-5 pt-3.5 border-t border-default/60 flex items-center justify-between text-xs"
+      class="mt-5 pt-3.5 border-t border-default/60 flex flex-col gap-2 text-xs"
       :class="negative ? 'border-red-100 dark:border-red-950/80' : ''"
     >
-      <div
-        class="flex items-center gap-1.5"
-        :class="owed ? 'text-blue-600 dark:text-blue-400 font-semibold' : 'text-muted'"
-      >
-        <UIcon
-          name="i-lucide-truck"
-          class="size-3.5 shrink-0"
-        />
-        <span>{{ INVENTORY_COPY.owedSize }}:</span>
+      <div class="flex items-center justify-between gap-2">
+        <div
+          class="flex items-center gap-1.5"
+          :class="owed ? 'text-blue-600 dark:text-blue-400 font-semibold' : 'text-muted'"
+        >
+          <UIcon
+            name="i-lucide-truck"
+            class="size-3.5 shrink-0"
+          />
+          <span>{{ INVENTORY_COPY.owedSize }}:</span>
+        </div>
+        <span
+          v-if="short"
+          class="font-black text-red-600 dark:text-red-400 tabular-nums bg-red-500/10 px-2 py-0.5 rounded-md"
+        >
+          {{ short }}
+        </span>
+        <span
+          v-else-if="owed"
+          class="font-bold text-blue-600 dark:text-blue-400 tabular-nums bg-blue-500/10 px-2 py-0.5 rounded-md"
+        >
+          {{ owed }}
+        </span>
+        <span
+          v-else
+          class="font-bold text-muted tabular-nums"
+        >
+          0 trays
+        </span>
       </div>
-      <span
-        v-if="short"
-        class="font-black text-red-600 dark:text-red-400 tabular-nums bg-red-500/10 px-2 py-0.5 rounded-md"
+      <div
+        v-if="canAdjust"
+        class="flex justify-end"
       >
-        {{ short }}
-      </span>
-      <span
-        v-else-if="owed"
-        class="font-bold text-blue-600 dark:text-blue-400 tabular-nums bg-blue-500/10 px-2 py-0.5 rounded-md"
-      >
-        {{ owed }}
-      </span>
-      <span
-        v-else
-        class="font-bold text-muted tabular-nums"
-      >
-        0 trays
-      </span>
+        <UButton
+          variant="ghost"
+          color="neutral"
+          size="sm"
+          icon="i-lucide-sliders-horizontal"
+          :label="INVENTORY_COPY.adjustCard"
+          :aria-label="`${INVENTORY_COPY.adjustCard} ${size.name}`"
+          class="min-h-11 sm:min-h-9"
+          @click="emit('adjust', size.id)"
+        />
+      </div>
     </div>
   </div>
 </template>
