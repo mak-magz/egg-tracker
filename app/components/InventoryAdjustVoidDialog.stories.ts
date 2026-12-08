@@ -31,12 +31,20 @@ const meta: Meta<typeof InventoryAdjustVoidDialog> = {
   component: InventoryAdjustVoidDialog,
   tags: ['autodocs'],
   args: {
-    open: false,
+    open: true,
     adjustment: LOSS_ADJUSTMENT,
     eggsPerTray: 30,
     today: '2026-12-08',
     voidAdjustment: fn(async () => ({ adjustment: LOSS_ADJUSTMENT, changed: true })),
     onVoided: fn(),
+  },
+  parameters: {
+    docs: {
+      story: {
+        inline: false,
+        iframeHeight: '400px',
+      },
+    },
   },
   render: args => ({
     components: { InventoryAdjustVoidDialog },
@@ -48,18 +56,10 @@ const meta: Meta<typeof InventoryAdjustVoidDialog> = {
       return { args, open }
     },
     template: `
-      <div>
-        <UButton
-          color="error"
-          variant="outline"
-          label="Void"
-          @click="open = true"
-        />
-        <InventoryAdjustVoidDialog
-          v-bind="args"
-          v-model:open="open"
-        />
-      </div>
+      <InventoryAdjustVoidDialog
+        v-bind="args"
+        v-model:open="open"
+      />
     `,
   }),
 }
@@ -67,14 +67,18 @@ const meta: Meta<typeof InventoryAdjustVoidDialog> = {
 export default meta
 type Story = StoryObj<typeof meta>
 
+export const Open: Story = {}
+
 export const VoidLoss: Story = {
   args: {
     voidAdjustment: fn(async () => ({ adjustment: LOSS_ADJUSTMENT, changed: true })),
   },
-  play: async ({ canvas, args }) => {
+  parameters: {
+    chromatic: { disableSnapshot: true },
+  },
+  play: async ({ args }) => {
     const body = within(document.body)
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Void' }))
     const dialog = await body.findByRole('dialog')
     const d = within(dialog)
 
@@ -89,9 +93,8 @@ export const VoidUpwardRecount: Story = {
   args: {
     adjustment: UPWARD_RECOUNT,
   },
-  play: async ({ canvas }) => {
+  play: async () => {
     const body = within(document.body)
-    await userEvent.click(canvas.getByRole('button', { name: 'Void' }))
     const dialog = await body.findByRole('dialog')
     await within(dialog).findByText('This will remove 15 eggs from Jumbo on hand.')
   },

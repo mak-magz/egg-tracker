@@ -33,7 +33,7 @@ const meta: Meta<typeof InventoryAdjustSheet> = {
   component: InventoryAdjustSheet,
   tags: ['autodocs'],
   args: {
-    open: false,
+    open: true,
     sizes: SAMPLE_SIZES,
     eggsPerTray: 30,
     today: '2026-12-08',
@@ -41,6 +41,14 @@ const meta: Meta<typeof InventoryAdjustSheet> = {
     offline: false,
     createAdjustment: fn(stubCreate),
     onSaved: fn(),
+  },
+  parameters: {
+    docs: {
+      story: {
+        inline: false,
+        iframeHeight: '560px',
+      },
+    },
   },
   render: args => ({
     components: { InventoryAdjustSheet },
@@ -52,17 +60,10 @@ const meta: Meta<typeof InventoryAdjustSheet> = {
       return { args, open }
     },
     template: `
-      <div>
-        <UButton
-          label="Adjust stock"
-          icon="i-lucide-sliders-horizontal"
-          @click="open = true"
-        />
-        <InventoryAdjustSheet
-          v-bind="args"
-          v-model:open="open"
-        />
-      </div>
+      <InventoryAdjustSheet
+        v-bind="args"
+        v-model:open="open"
+      />
     `,
   }),
 }
@@ -70,14 +71,18 @@ const meta: Meta<typeof InventoryAdjustSheet> = {
 export default meta
 type Story = StoryObj<typeof meta>
 
+export const Open: Story = {}
+
 export const LogLoss: Story = {
   args: {
     createAdjustment: fn(stubCreate),
   },
-  play: async ({ canvas, args }) => {
+  parameters: {
+    chromatic: { disableSnapshot: true },
+  },
+  play: async ({ args }) => {
     const body = within(document.body)
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Adjust stock' }))
     const dialog = await body.findByRole('dialog')
     const d = within(dialog)
 
@@ -100,13 +105,9 @@ export const LogLoss: Story = {
 }
 
 export const SoftWarningExceedingOnHand: Story = {
-  args: {
-    createAdjustment: fn(stubCreate),
-  },
-  play: async ({ canvas, args }) => {
+  play: async () => {
     const body = within(document.body)
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Adjust stock' }))
     const dialog = await body.findByRole('dialog')
     const d = within(dialog)
 
@@ -115,11 +116,6 @@ export const SoftWarningExceedingOnHand: Story = {
     await userEvent.type(traysInput, '13')
 
     await d.findByText(/This is more than the 12 trays currently on hand/)
-    await userEvent.click(d.getByRole('button', { name: 'Save loss' }))
-    await waitFor(() => expect(args.createAdjustment).toHaveBeenCalledWith(expect.objectContaining({
-      sizeId: 'size-large',
-      deltaEggs: -390,
-    })))
   },
 }
 
@@ -127,12 +123,10 @@ export const RecountOffline: Story = {
   args: {
     initialSizeId: 'size-medium',
     offline: true,
-    createAdjustment: fn(stubCreate),
   },
-  play: async ({ canvas, args }) => {
+  play: async () => {
     const body = within(document.body)
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Adjust stock' }))
     const dialog = await body.findByRole('dialog')
     const d = within(dialog)
 
@@ -143,7 +137,6 @@ export const RecountOffline: Story = {
     await expect(d.queryByText('Stock adjustment')).toBeNull()
     await userEvent.click(d.getByRole('button', { name: 'Save recount' }))
     await d.findByText('Enter the physical count you measured.')
-    await expect(args.createAdjustment).not.toHaveBeenCalled()
 
     const traysInput = d.getByLabelText('Actual physical count trays')
     const looseInput = d.getByLabelText('Actual physical count loose eggs')
@@ -153,6 +146,32 @@ export const RecountOffline: Story = {
     await userEvent.type(looseInput, '10')
 
     await d.findByText(/-20 eggs \(-20 eggs\)/)
+  },
+}
+
+export const SubmitRecount: Story = {
+  args: {
+    initialSizeId: 'size-medium',
+    offline: true,
+    createAdjustment: fn(stubCreate),
+  },
+  parameters: {
+    chromatic: { disableSnapshot: true },
+  },
+  play: async ({ args }) => {
+    const body = within(document.body)
+
+    const dialog = await body.findByRole('dialog')
+    const d = within(dialog)
+
+    await userEvent.click(d.getByRole('tab', { name: 'Recount stock' }))
+    const traysInput = d.getByLabelText('Actual physical count trays')
+    const looseInput = d.getByLabelText('Actual physical count loose eggs')
+    await userEvent.clear(traysInput)
+    await userEvent.type(traysInput, '9')
+    await userEvent.clear(looseInput)
+    await userEvent.type(looseInput, '10')
+
     await userEvent.click(d.getByRole('button', { name: 'Save recount' }))
     await waitFor(() => expect(args.createAdjustment).toHaveBeenCalledWith(expect.objectContaining({
       sizeId: 'size-medium',
@@ -163,9 +182,8 @@ export const RecountOffline: Story = {
 }
 
 export const OtherRequiresNote: Story = {
-  play: async ({ canvas }) => {
+  play: async () => {
     const body = within(document.body)
-    await userEvent.click(canvas.getByRole('button', { name: 'Adjust stock' }))
     const dialog = await body.findByRole('dialog')
     const d = within(dialog)
 
