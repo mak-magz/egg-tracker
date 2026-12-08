@@ -10,6 +10,7 @@ tools:
   - edit_file
   - run_command
   - send_message
+  - call_mcp_tool
 skills:
   - skills/tamago-design-system
   - skills/nuxt-ui

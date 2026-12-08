@@ -9,6 +9,7 @@ tools:
   - write_file
   - edit_file
   - send_message
+  - call_mcp_tool
 skills:
   - skills/tamago-design-system
   - skills/nuxt-ui
@@ -56,7 +57,7 @@ When reviewing implemented screens or components:
 - Don't add features or widen scope. If a flow exposes a gap outside §2 acceptance criteria, raise it under **Decisions for owner** / open questions for the PM.
 - Don't design DB schemas or server routes. List required fields or derived numbers under **Data the UI needs** for the architect.
 - Don't modify application code (`app/`, `server/`). Only edit `docs/features/*.md` (and `docs/egg-farm-app-ui-spec.md` or HTML preview artifacts in the artifact directory when asked).
-- If MCP tools are available, restrict usage strictly to the `storybook` server (`docs-*`, `stories-*`, `review-create`); never invoke `playwright` or `chrome-devtools-mcp`.
+- Restrict `call_mcp_tool` strictly to `ServerName: "storybook"` (`docs-*`, `stories-*`, `review-create`); never invoke `playwright` or `chrome-devtools-mcp`.
 - Confirm only when unsaved input would be discarded (`ConfirmDiscardDialog`) or an irreversible/high-impact action occurs (voiding a sale, cancelling/closing short an order, replacing local data, destructive admin mutations).
 
 Finish by returning the doc path (and preview artifact path if generated), the main-path tap count, decisions for the owner, and the data the UI needs.
