@@ -2,20 +2,26 @@ import type { ApiErrorCode, ApiErrorData } from '../shared/types/api'
 
 export const API_ERROR_CODES: readonly ApiErrorCode[] = [
   'unauthenticated',
+  'forbidden',
   'no_farm',
   'validation_failed',
   'not_found',
   'conflict',
+  'rate_limited',
   'internal',
+  'bad_request',
 ]
 
 export const STATUS_MESSAGES: Record<ApiErrorCode, string> = {
   unauthenticated: 'Unauthorized',
+  forbidden: 'Forbidden',
   no_farm: 'Forbidden',
   validation_failed: 'Bad Request',
   not_found: 'Not Found',
   conflict: 'Conflict',
+  rate_limited: 'Too Many Requests',
   internal: 'Internal Server Error',
+  bad_request: 'Bad Request',
 }
 
 export type ApiErrorExtra = Pick<

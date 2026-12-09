@@ -7,12 +7,35 @@
 // `swr`/`isr`/`cache` route rules for authenticated pages: the SSR payload holds the session.
 const isProd = process.env.NODE_ENV === 'production'
 
+const connectSrcDirectives = [
+  `'self'`,
+  'https://identitytoolkit.googleapis.com',
+  'https://securetoken.googleapis.com',
+  'https://www.googleapis.com',
+  'https://firebaseinstallations.googleapis.com',
+  ...(isProd ? [] : ['http://127.0.0.1:9099', 'http://localhost:9099', 'ws://localhost:*', 'ws://127.0.0.1:*']),
+].join(' ')
+
+const contentSecurityPolicy = [
+  `default-src 'self'`,
+  `base-uri 'self'`,
+  `form-action 'self'`,
+  `frame-ancestors 'none'`,
+  `object-src 'none'`,
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'`,
+  `worker-src 'self' blob:`,
+  `child-src 'self' blob:`,
+  `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+  `font-src 'self' data: https://fonts.gstatic.com`,
+  `img-src 'self' data: blob:`,
+  `connect-src ${connectSrcDirectives}`,
+].join('; ')
+
 const securityHeaders: Record<string, string> = {
-  // Nobody may frame the app (clickjacking: one tap marks a client inactive). The CSP carries
-  // frame-ancestors ONLY for now; a script-src/default-src policy is a follow-up (feature doc).
+  // Nobody may frame the app (clickjacking: one tap marks a client inactive).
   // `nuxt dev` is fine with this: Nuxt DevTools' iframe is served by Vite, outside Nitro.
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': `frame-ancestors 'none'`,
+  'Content-Security-Policy': contentSecurityPolicy,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   // The app uses none of these features; deny them so an injected script cannot either.
@@ -27,6 +50,11 @@ const securityHeaders: Record<string, string> = {
   // Production only, and browsers ignore it over plain http anyway. No includeSubDomains or
   // preload until the custom domain is known (see the M1 follow-ups in the feature doc).
   ...(isProd ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
+}
+
+const noIndexHeaders: Record<string, string> = {
+  ...securityHeaders,
+  'X-Robots-Tag': 'noindex, nofollow',
 }
 
 export default defineNuxtConfig({
@@ -69,11 +97,12 @@ export default defineNuxtConfig({
     'nuxt-vuefire',
     '@nuxt/eslint',
     '@vite-pwa/nuxt',
+    '@nuxtjs/storybook',
   ],
 
-  ssr: false,
+  ssr: true,
 
-  devtools: { enabled: true },
+  devtools: { enabled: process.env.NUXT_DEVTOOLS !== 'false' },
 
   app: {
     head: {
@@ -81,7 +110,6 @@ export default defineNuxtConfig({
       title: 'Tamago',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
-        { name: 'robots', content: 'noindex, nofollow' },
       ],
       link: [
         { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
@@ -99,14 +127,55 @@ export default defineNuxtConfig({
     classSuffix: '',
   },
   routeRules: {
+    // Default security headers across all routes
     '/**': { headers: securityHeaders },
+
+    // 0. Public crawlable SSR marketing & legal routes
+    '/': { ssr: true },
+    '/pricing': { ssr: true },
+    '/privacy': { ssr: true },
+    '/terms': { ssr: true },
+
+    // 1. Client-Side SPA execution for farm operational barnside tools & local SQLite WASM
+    '/farm/**': { ssr: false, headers: noIndexHeaders },
+
+    // 2. Client-Side SPA execution for public auth & onboarding screens
+    '/login': { ssr: false, headers: noIndexHeaders },
+    '/welcome': { ssr: false, headers: noIndexHeaders },
+    '/forgot-password': { ssr: false, headers: noIndexHeaders },
+    '/no-farm': { ssr: false, headers: noIndexHeaders },
+    '/auth/**': { ssr: false, headers: noIndexHeaders },
+
+    // 3. Dynamic Server-Side Rendered (SSR) Operator Control Plane
+    '/admin/**': {
+      ssr: true,
+      headers: noIndexHeaders,
+    },
+
+    // 4. Backward-compatible 307 temporary redirects for legacy un-namespaced routes
+    '/production': { redirect: { to: '/farm/production', statusCode: 307 } },
+    '/orders': { redirect: { to: '/farm/orders', statusCode: 307 } },
+    '/sales': { redirect: { to: '/farm/sales', statusCode: 307 } },
+    '/sales/**': { redirect: { to: '/farm/sales/**', statusCode: 307 } },
+    '/inventory': { redirect: { to: '/farm/inventory', statusCode: 307 } },
+    '/clients': { redirect: { to: '/farm/clients', statusCode: 307 } },
+    '/settings': { redirect: { to: '/farm/settings', statusCode: 307 } },
   },
 
   compatibilityDate: '2026-09-01',
 
   nitro: {
     prerender: {
-      routes: ['/'],
+      routes: [
+        '/farm',
+        '/farm/production',
+        '/farm/orders',
+        '/farm/sales',
+        '/farm/inventory',
+        '/farm/clients',
+        '/farm/settings',
+      ],
+      crawlLinks: false,
     },
   },
 
@@ -124,6 +193,12 @@ export default defineNuxtConfig({
     // because `bun run typecheck` does it.
     strict: true,
     typeCheck: false,
+    tsConfig: {
+      include: ['../.storybook/preview.ts', '../.storybook/story-helpers.ts'],
+    },
+    nodeTsConfig: {
+      include: ['../.storybook/main.ts', '../.storybook/docgen-preset.ts', '../.storybook/types.d.ts'],
+    },
   },
 
   eslint: {
@@ -150,7 +225,7 @@ export default defineNuxtConfig({
       background_color: '#ffffff',
       display: 'standalone',
       orientation: 'portrait-primary',
-      start_url: '/',
+      start_url: '/farm',
       scope: '/',
       icons: [
         {
@@ -183,9 +258,22 @@ export default defineNuxtConfig({
       type: 'module',
     },
     workbox: {
-      navigateFallback: '/',
+      navigateFallback: '/farm',
+      navigateFallbackAllowlist: [
+        /^\/farm(?:\/|$)/,
+        /^\/login(?:\/|$)/,
+        /^\/welcome(?:\/|$)/,
+        /^\/forgot-password(?:\/|$)/,
+        /^\/no-farm(?:\/|$)/,
+        /^\/auth(?:\/|$)/,
+      ],
       globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2,wasm}'],
     },
+  },
+
+  storybook: {
+    // Only auto-start Storybook inside `nuxt dev` when opted in; standalone `bun run storybook` runs directly.
+    enabled: process.env.NUXT_STORYBOOK === 'true',
   },
 
   vuefire: {

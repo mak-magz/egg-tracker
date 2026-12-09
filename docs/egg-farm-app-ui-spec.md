@@ -1,378 +1,236 @@
-# Egg Farm Tracker — UI Specification (v1)
+# Egg Farm Tracker (`Tamago`) — UI Specification
 
-> Companion to `egg-farm-app-design.md` (the data model & architecture reference).
-> This doc covers screen layouts, components, and navigation/flows.
-> Out of scope here: visual branding, color palette, typography (left to build-time / a design pass).
-> **Implementation stack: Nuxt UI v4 + Tailwind CSS** (see §13 Implementation Notes).
+> Companion to `egg-farm-app-architecture-spec.md` and `GEMINI.md`, and synchronized with built features `00`–`13`.
+> Visual source of truth: `docs/design/source/template.html`, `app/app.config.ts`, `app/assets/css/main.css`, and `.agents/skills/tamago-design-system/SKILL.md`.
+> **Implementation stack: Nuxt 4 + Nuxt UI v4 + Tailwind CSS v4** (see §13–15).
 
 ---
 
 ## 0. Guiding UI Principles
 
-Derived from the product context (single owner-operator, responsive web, fast daily data entry):
+Derived from the product context (single owner-operator on the farm + internal platform operator on `/admin`):
 
-1. **Single-user, single-farm feel.** v1 is used by one person (the owner). No role management, no user-switching UI, no team/collaboration surfaces. (Multi-tenancy exists in the data layer, but the UI shows only "your farm.")
-2. **Data entry is the hot path.** Production and sales get logged frequently. Entry must be fast, few taps/clicks, minimal typing, forgiving. Everything else (reports, lists) is secondary.
-3. **Responsive, equal weight desktop + mobile.** Every screen works on a phone (barnside, one-handed) and on a desktop (office review). Design mobile-first for entry screens, desktop-comfortable for dashboard/lists.
-4. **Trays for humans, eggs under the hood.** All quantities are *displayed* in trays (with loose-egg remainder) but the app converts to/from individual eggs at the input/display boundary. The user rarely thinks in raw egg counts.
-5. **Show, don't make them calculate.** Inventory, totals, and "what's pending" are computed and surfaced; the user never sums anything by hand.
-6. **Forgiving over strict.** Easy to edit or delete a just-created entry. Confirmations only where data loss is real.
-
----
-
-## 1. Global Layout & Navigation
-
-### Responsive shell
-- **Desktop (≥ ~1024px):** persistent left sidebar navigation + top bar. Main content area to the right.
-- **Tablet (~768–1024px):** collapsible sidebar (icon rail, expandable).
-- **Mobile (< ~768px):** bottom tab bar (thumb-reachable) for primary destinations; top bar for context/title and contextual actions.
-
-### Primary navigation destinations (6)
-1. **Dashboard** (`/`) — home / overview hero cards, today's collection, recent sales, and 7-day production trend.
-2. **Production** (`/production`) — log & view daily collection and rejects by egg size.
-3. **Orders** (`/orders`) — manage customer orders, statuses, and delivery intent.
-4. **Sales** (`/sales`) — recorded sales and completed deliveries (header + line items).
-5. **Inventory** (`/inventory`) — computed sellable stock on hand by size.
-6. **Clients** (`/clients`) — customer list and default pricing.
-
-> **Responsive navigation structure:**
-> - **Desktop (≥ ~1024px):** persistent left sidebar (224px, collapsible to 64px icon rail) with all 6 destinations + Settings and account footer.
-> - **Sidebar header:** `Tamago` wordmark, `AppLogo` mark, and dynamic workspace environment badge: `dev` in development environments (`import.meta.dev`) and `farm` in production builds.
-> - **Mobile (< ~768px):** bottom tab bar with 4 quick-access tabs (Dashboard, Production, Orders, Sales) + **More** sheet trigger for Inventory, Clients, and Settings.
-
-
-### Persistent actions
-- **Primary "＋ Add" affordance** always reachable:
-  - Desktop: a prominent button in the top bar (context-aware: on Production it defaults to "Add production", on Sales to "Add sale").
-  - Mobile: a floating action button (FAB) bottom-right, above the tab bar, context-aware to the current section.
-- **Auth/account**: a small avatar/menu in the top bar → sign out, (later: settings). Minimal in v1.
-
-### Top bar contents
-- Left: current screen title (and back affordance on drill-down screens).
-- Center/left: optional date-range or "today" context where relevant (Dashboard, Production, Sales).
-- Right: primary add action + account menu.
+1. **Single-user, single-farm feel on `/farm/*`.** Farm screens are used by one non-technical owner. No role management, user-switching UI, or team collaboration surfaces inside the farm app.
+2. **Data entry is the hot path.** Production, orders, and sales get logged daily — often one-handed on a phone in a sunlit barn. Entry must be fast, minimal taps, smartly defaulted, and forgiving.
+3. **Responsive across mobile + desktop.** Farm entry screens are mobile-first (`~375px`); dashboards, lists, and the Platform Admin Console (`/admin`) scale cleanly to desktop tables and drawers.
+4. **Trays for humans, eggs under the hood.** Quantities are entered and displayed as **trays + loose** (two fields) via `shared/utils/quantity.ts` using per-tenant `eggs_per_tray` (default `30`, never hardcoded), while the wire and database store integer egg counts.
+5. **Show, don't make them calculate.** On-hand inventory, order progress, line totals, and "owed on open orders" are computed automatically.
+6. **Forgiving over strict.** Easy to edit entries; confirm only when unsaved input would be discarded or an irreversible/high-impact change occurs.
 
 ---
 
-## 2. Screen: Auth
+## 1. Global Layout, Surfaces & Navigation
 
-**Purpose:** sign in (Supabase Auth). Single-user v1, so this is minimal.
+### Route surfaces (`app/pages/`)
+- **Farm App (`/farm/*`):** Offline-first SPA backed by local SQLite WASM in OPFS (`app/local/worker.ts`) with background Turso cloud sync.
+- **Public & Auth (`/`, `/login`, `/welcome`, `/no-farm`, `/forgot-password`, `/auth/reset`):** Marketing landing page (`/`), Firebase Auth flows (`layouts/auth.vue`), and farm onboarding (`/welcome`).
+- **Printable Invoice (`/farm/sales/[id]/invoice`):** Print-clean layout (`layouts/invoice.vue`, `@page { margin: 15mm }`).
+- **Platform Admin Console (`/admin`, `/admin/login`):** Online control-plane UI (`AdminNavShell.vue`) for managing tenants, users, invites, audit logs, sync telemetry, and fleet migrations.
 
-**Layout:** centered card, works identically on mobile/desktop.
-- App name/logo placeholder.
-- Email + password fields (or magic-link / provider per Supabase Auth config — TBD at build).
-- Primary "Sign in" button.
-- Secondary: "Forgot password" link.
-- No public sign-up flow surfaced in v1 (owner account is provisioned). Sign-up UI can be hidden/deferred until the SaaS onboarding phase.
+### Farm App primary navigation destinations (6, `app/utils/nav.ts`)
+1. **Dashboard** (`/farm`, mobile tab label `Home`) — overview cards, today's collection, owed on open orders, recent sales, and 7-day production trend (`DashboardProductionTrend.vue`).
+2. **Production** (`/farm/production`) — log & view daily egg collection and unsized rejects by farm size.
+3. **Orders** (`/farm/orders`) — manage customer delivery intent, order lifecycle statuses, and fulfillment deliveries.
+4. **Sales** (`/farm/sales`) — completed deliveries and on-site sales (header + 1–20 size lines), print invoice, and voiding.
+5. **Inventory** (`/farm/inventory`) — computed sellable stock on hand by size + informational `Owed on open orders`.
+6. **Clients** (`/farm/clients`) — customer directory, default per-tray pricing, and active/inactive archiving.
 
-**States:** default, loading (button spinner), error (inline message above form), success (redirect to Dashboard).
+> **Responsive shell (`app/layouts/default.vue`):**
+> - **Desktop (`≥ 1024px`, `lg`):** Persistent 224px left sidebar (collapsible to 64px rail) with all 6 destinations + `Settings` (`/farm/settings`), `SyncStatusPill`, and account footer. Header shows `AppLogo`, `Tamago`, and environment badge (`dev` in development, `farm` in production).
+> - **Tablet (`768–1023px`, `md`):** Same sidebar collapsed to the 64px icon rail by default (`≥ 44px` targets).
+> - **Mobile (`< 768px`):** Bottom tab bar (`AppBottomTabs.vue`) with 4 quick tabs (`Home`, `Production`, `Orders`, `Sales`) + **More** sheet (`AppMoreSheet.vue`) for `Inventory`, `Clients`, and `Settings`.
 
-**Flow:**
-`Unauthenticated → Auth screen → (valid) → Dashboard`
-`Any screen → session expired → Auth screen (return to prior screen after login if feasible)`
-
----
-
-## 3. Screen: Dashboard
-
-**Purpose:** at-a-glance status. The screen the owner lands on and glances at daily. Deliberately a *small, fixed* set of figures (no configurability in v1).
-
-**Layout:** responsive grid of cards. Desktop: 2–3 columns. Mobile: single column, stacked, most important first.
-
-**Cards / widgets (fixed set):**
-1. **Today's production** — total eggs collected today, shown in trays + loose, optionally broken down by size. Quick-glance number, large.
-2. **Current inventory (on-hand)** — total sellable eggs on hand, by size. This is the computed produced−sold figure. Show per-size mini-breakdown.
-3. **Pending deliveries** — count + list-preview of sales with `status = pending`. Tapping goes to the filtered Sales list. This is the "what do I still owe" glance.
-4. **Recent sales** — last few sales (date, client or "on-site", size, trays, price). Tap → Sales list.
-5. **This week's production trend** *(optional, keep simple)* — a small sparkline or bar of daily totals for the current week. Not a full analytics suite.
-6. *(Optional, only if hen counts are tracked)* **Lay rate** — eggs ÷ hens. Omit entirely if hen counts aren't in v1.
-
-**Interaction:**
-- Each card is tappable → drills into the relevant full screen (Production, Inventory, Sales).
-- Date context: defaults to "today"/"this week"; a simple range toggle is acceptable but not required for v1.
-
-**Empty state:** friendly "No data yet — log your first production" with a CTA to the Production add flow.
+### Persistent actions & top bar
+- **Primary `＋` action (`usePrimaryAction`):** Prominent button in the desktop top bar; floating action button (FAB) bottom-right above the mobile tab bar, context-aware to the current screen.
+- **Top bar contents:** Current screen title + client-only local date/context subtitle (`formatTodaySubtitle` — never server UTC), `SyncStatusPill.vue`, contextual primary action, and `AppAccountMenu.vue`.
 
 ---
 
-## 4. Screen: Production
+## 2. Screen: Auth & Onboarding (`/login`, `/welcome`, `/forgot-password`, `/auth/reset`)
 
-**Purpose:** log daily egg collection and review production history.
+**Purpose:** Sign in via **Firebase Auth** (`nuxt-vuefire`), reset passwords, and onboard newly invited or provisioned farm owners.
 
-### 4a. Production list / history (default view)
-**Layout:** reverse-chronological list, grouped by date.
-- Each entry/row shows: date, size, quality (good/reject), count (as trays + loose for good; raw count fine for rejects).
-- Because a day = several rows (per size/quality), group them: a **day card** summarizing that day's collection (total good by size + total rejects), expandable to the individual size/quality rows.
-- Desktop: table-like layout with columns (Date | Size | Quality | Trays | Count). Mobile: stacked cards per day.
-
-**Actions per entry:** edit, delete (delete = soft where possible; confirm only if it affects inventory).
-
-**Filter/sort (light):** by date range, by size. Keep minimal.
-
-### 4b. Add / edit production entry (the hot path)
-**Trigger:** ＋ Add (context: production) → entry form (modal on desktop, full-screen sheet on mobile).
-
-**Form design — optimized for speed:**
-- **Date** — defaults to *today* (most common). Editable via date picker for back-entry.
-- **Multi-row entry in one submit.** A morning's collection is several size/quality lines, so the form supports entering *all sizes at once* rather than one submit per size:
-  - A row per **size** (Small / Medium / Large / Jumbo) with a quantity input (in trays + loose, or a tray-count stepper).
-  - A separate **Rejects** input (no size — single count/trays field), reflecting that rejects are size-null.
-  - Quality defaults to **good** for the sized rows; rejects are their own quality.
-- **Input controls:** steppers / large tap targets for quantities (barnside, mobile). Numeric keypad on mobile. Trays as primary unit, with an optional "loose eggs" secondary field, OR a single field that accepts decimals-as-trays — pick one convention and keep it consistent (see design doc §Canonical unit).
-- **Save** writes one production row per non-empty size + one for rejects, all sharing the date. (Maps to the `(date, size, quality, count)` model.)
-
-**Validation:** non-negative counts; at least one field filled. Forgiving — zero/blank sizes simply aren't recorded.
-
-**Post-save:** toast confirmation ("Logged 6 trays large, 2 trays medium, 12 rejects"), return to list with new day-card at top.
-
-**Empty state:** "No production logged yet" + prominent add CTA.
+**Layout (`layouts/auth.vue`, `AuthCard.vue`):** Centered `rounded-2xl` card on both mobile and desktop:
+- `AppLogo` + `Tamago` wordmark.
+- Email + `PasswordInput.vue` (with show/hide toggle) and inline `AuthBanner.vue` for human-readable Firebase error mapping (`app/utils/auth-errors.ts`).
+- Primary `Sign in` button (`size="xl"`, 44px height) and `Forgot password?` link (`/forgot-password` → `/auth/reset`).
+- Authenticated users without a farm land on `/welcome` (invite redemption / farm setup) or `/no-farm`. Platform admins sign in via `/admin/login`.
 
 ---
 
-## 5. Screen: Sales (includes Deliveries)
+## 3. Screen: Dashboard (`/farm`)
 
-> **Superseded by `docs/features/04-sales.md` §2.5 and §3 (designed 2026-09-27).** A sale is a header plus 1–20 lines (one per size), not the single-size row this section assumes; it has a sale number, a detail view, an edit form and a delete confirmation, none of which are drawn here. This section is kept for the original planning intent (fulfillment type, status lifecycle, filters); read the feature doc for what's actually built. The invoice/print view is **feature 07**; Inventory is **feature 06** (not 04/05 as this doc's numbering-free prose might suggest).
+**Purpose:** Daily at-a-glance status when the owner opens the app.
 
-**Purpose:** log sales (delivered or on-site) and manage delivery status. This is where "deliveries" live, as a fulfillment type of a sale.
+**Layout:** Responsive card grid (2–3 columns on desktop, single priority-ordered stack on mobile):
+1. **Today's production** — total good eggs collected today in `trays + loose`, with per-size breakdown.
+2. **Current inventory (on-hand)** — total sellable stock on hand (`produced − non-voided sold`), broken down by active size.
+3. **Owed on open orders** — count and summary of open orders (`requested`, `confirmed`, `ready`, `partially_fulfilled`). Tapping navigates to `/farm/orders`.
+4. **Recent sales** — latest non-voided sales (date, sale number, client or `On-site`, trays, formatted total). Tap → `/farm/sales`.
+5. **7-day production trend (`DashboardProductionTrend.vue`)** — visual daily series by size (`colorSlot`) and rejects (`text-error`), powered by Feature 09 chart integration.
 
-### 5a. Sales list (default view)
-**Layout:** reverse-chronological list.
-- Each row: date, client name (or "On-site" if none), size, quantity (trays), price, **fulfillment type** (delivery / on-site), **status** (pending / complete).
-- Visual status indicator: pending vs complete clearly distinguished (e.g., badge/chip). Pending items visually prioritized (they need action).
-- Desktop: table (Date | Client | Type | Size | Trays | Price | Status | actions). Mobile: stacked cards.
+*(Hen counts and lay-rate metrics are not in v1.)*
 
-**Filters (useful here):**
-- **Status:** All / Pending / Complete. (Pending = the "deliveries" to-do list.)
-- **Fulfillment type:** All / Delivery / On-site.
-- **Client:** filter to one customer (→ becomes a simple per-client history).
-- Date range.
-
-> Note: "Deliveries list" is just this screen filtered to `fulfillment_type = delivery`. No separate screen needed.
-
-**Row actions:**
-- For a **pending delivery:** a prominent **"Mark delivered"** action. This is the key status-change interaction — it flips status→complete, stamps delivered date, and decrements inventory (one event, per design doc §Status lifecycle).
-- Edit, delete (confirm if it affects inventory).
-
-### 5b. Add / edit sale
-**Trigger:** ＋ Add (context: sales) → form (modal desktop / full-screen sheet mobile).
-
-**Form fields:**
-- **Fulfillment type** — toggle: **Delivery** vs **On-site**. This choice drives the rest of the form (progressive disclosure):
-  - **Delivery selected:** show **Client** selector (required-ish; from client list, with quick "add new client" inline), and status defaults to **pending**, delivered date empty.
-  - **On-site selected:** Client is **optional** (hidden or "walk-in" default); status is **complete** immediately, ordered = delivered = now.
-- **Client** — searchable select from the client list; inline "＋ new client" for a customer not yet saved. Optional for on-site.
-- **Size** — select (Small / Medium / Large / Jumbo). Sales are always sized.
-- **Quantity** — in trays (+ loose), converted to eggs on save.
-- **Price** — the sale's price. Pre-fills from the client's default price if one exists, but is **editable and snapshotted onto the sale** (design doc §Price snapshot). For on-site, entered directly.
-- **Date ordered** — defaults to today; editable.
-- **(Delivery only) Date delivered** — normally left blank at creation; set later via "Mark delivered." Optionally settable here for back-dated entries.
-
-**Inventory awareness (nice-to-have, not required v1):** show available on-hand for the selected size as the user enters quantity, so they don't oversell. Non-blocking hint, not hard validation.
-
-**Save behavior:**
-- On-site sale → created as `complete`, inventory decremented immediately.
-- Delivery → created as `pending`, inventory **not** yet decremented (decrement happens at "Mark delivered").
-
-**Post-save:** toast; return to Sales list with new row at top.
-
-### 5c. Mark-delivered flow
-`Sales list → pending row → "Mark delivered" → (optional confirm) → status=complete, delivered_date=now, inventory decremented → row updates in place, toast.`
-- Lightweight: ideally one tap + optional confirm. This is a frequent action.
-
-**Empty state:** "No sales yet" + add CTA.
+**Empty state:** Friendly prompt to log the first day's production with a primary CTA opening `ProductionFormOverlay`.
 
 ---
 
-## 6. Screen: Inventory
+## 4. Screen: Production (`/farm/production`)
 
-> **This is feature 06** (`docs/features/06-inventory.md`, designed 2026-10-07). It reuses `app.on_hand_json`, so it can never disagree with Sales' per-line hint. Where this section differs from the feature doc, the feature doc wins: there is **no "Sellable" figure** (orders reserve nothing), the summary shows Total on hand plus "Owed on open orders" (information only, not subtracted), a negative on-hand shows its true value with a note, and archived sizes appear only while they hold eggs or are owed.
+> Detailed UX & technical spec: `docs/features/01-production-logging.md` and `docs/features/09-chart-library-integration.md`.
 
-**Purpose:** show current sellable eggs on hand, by size. Read-only (computed) in v1 — there's no manual inventory editing, since it's derived from production − sales.
+### 4a. Production history & trend
+- **Trend chart (`ProductionTrendChart.vue`):** Date-range toggleable production chart using stable per-size `colorSlot` colors (`app/utils/size-colors.ts`) and red (`text-error`) for rejects.
+- **Day cards (`ProductionDayCard.vue`):** Reverse-chronological cards grouped by `produced_on` date, summarizing total good trays + loose by size and total unsized rejects, with `Edit` and `Delete` (`ProductionDeleteDialog.vue`) actions and date/size filters (`ProductionFilters.vue`).
 
-**Layout:** simple, scannable.
-- **Per-size cards or rows:** Small / Medium / Large / Jumbo, each showing current on-hand in trays (+ loose) and raw egg count.
-- **Total on-hand** summary at top.
-- Optional: a small note/definition — "On-hand = sellable eggs produced minus eggs delivered." (Clarifies that pending deliveries are *not* yet subtracted, per design doc.)
-
-**Interaction:**
-- Read-only. Tapping a size *could* drill into "what produced this / what sold this" (a filtered production+sales view) — optional, not required for v1.
-- No add/edit controls (inventory isn't directly mutated).
-
-**Empty state:** "No inventory yet — log production to see stock."
-
-> Design note: because inventory is computed, this screen is essentially a live view over the production and sales data. No separate inventory records to manage.
+### 4b. Log / edit production (`ProductionFormOverlay.vue`, `sheetUi(520)`)
+- **Date:** Defaults to device-local *today*; editable for back-entry (logging an existing date adds to/edits that day's quantities).
+- **Multi-size entry in one submit (`ProductionForm.vue`):**
+  - One row per active farm **size** (ordered per `sizes`, seeded Small / Medium / Large / Jumbo) using the two-field **Trays + Loose** `QuantityInput.vue`.
+  - One separate **Rejects** input (`quality = 'reject'`, `size_id = null`).
+- **Validation & post-save:** Non-negative integers, at least one non-zero entry (`useSubmitValidation`). Saves immediately to local OPFS SQLite, shows a summary toast, and updates the day card list in place.
 
 ---
 
-## 7. Screen: Clients
+## 5. Screen: Orders (`/farm/orders`) & Screen: Sales (`/farm/sales`)
 
-**Purpose:** manage the simple list of customers the farm sells/delivers to. Referenced by sales.
+> Detailed UX & technical specs: `docs/features/04-sales.md`, `docs/features/05-orders.md`, and `docs/features/07-invoice.md`.
 
-### 7a. Client list
-**Layout:** alphabetical or recent list.
-- Each row: client name, optional contact snippet, optional default price. Maybe a small stat (e.g., total delivered, or last sale date) — optional.
-- Desktop: table/list. Mobile: cards.
-- Search/filter by name.
+### 5a. Orders (`/farm/orders` — intent to deliver)
+- **Model:** Header (`orders`, sequential order number, **required** `client_id`, optional `wanted_by` date, notes) + 1–20 unique-size `order_lines` with frozen `price_per_tray`. **Orders never deduct inventory.**
+- **Lifecycle (`OrderStatusBadge.vue`, `OrderStatusControl.vue`):**
+  `requested → confirmed → ready → partially_fulfilled → fulfilled`, plus `cancelled` (`CancelOrderDialog.vue`) and `Close short` (`CloseShortDialog.vue`) for partially delivered orders.
+- **Delivering an order (`DeliverOrderDialog.vue`, `sheetUi(480)`):** Records actual delivered quantities (pre-filled from remaining open lines), creating a real `delivery` **Sale** linked via `sales.order_id` and advancing order progress (`OrderProgress.vue`).
+- **Detail view (`OrderDetail.vue`, `detailUi()`):** Bottom sheet below `md`, 480px right slide-over at `md+`, listing line fulfillment progress and linked deliveries (`OrderDeliveriesList.vue`).
 
-**Row actions:** edit, and mark inactive / mark active (no delete: decided in feature 03). A sale keeps its own price snapshot but **not** the client's name (a rename shows on past sales), and a client is never deleted so a sale's client always resolves; an inactive client stays in the list and on past sales and is not offered for new sales.
-
-### 7b. Add / edit client
-**Trigger:** ＋ Add on Clients screen, OR inline "＋ new client" from the Sales form.
-
-**Form fields:**
-- **Name** (required).
-- **Contact** — phone / address (optional, free-text or simple fields).
-- **Default price** (optional) — a convenience that pre-fills the sale form; NOT authoritative for past sales.
-
-**Post-save:** returns to list (or back to the Sales form if invoked inline, with the new client pre-selected).
-
-### 7c. Client detail (optional for v1)
-- Tapping a client → their info + their sales history (the Sales list filtered to that client). Nice-to-have; the same result is achievable via the Sales client filter, so this screen is optional.
-
-**Empty state:** "No clients yet — add your first customer" + CTA.
+### 5b. Sales (`/farm/sales` — completed stock movement)
+- **Model:** Header (`sales`, sequential sale number, `type`: `delivery` | `on_site`, sale date, `client_id` required for `delivery` / optional for `on_site`, optional `order_id`) + 1–20 unique-size `sale_lines` (`SaleLineCard.vue`) with frozen `price_per_tray` and `line_total`.
+- **No status column:** Every non-voided sale has already left the farm and immediately reduces computed inventory.
+- **Corrections & actions (`SaleRowMenu.vue`):**
+  - `Edit` (`SaleFormOverlay.vue`, `sheetUi(640)`), with non-blocking on-hand hints (`useOnHand`) and `StockShortfallDialog.vue` confirmation when selling below zero on-hand.
+  - `Print invoice` → navigates to `/farm/sales/[id]/invoice` (`InvoiceSheet.vue`).
+  - `Void sale` (`SaleVoidDialog.vue`) → sets one-way `voided_at` flag (`SaleVoidedBadge.vue`). Voided sales keep their sale number forever, drop out of stock math, and are hidden by default unless toggled in `SalesToolbar.vue`.
+- **Detail view (`SaleDetail.vue`, `detailUi()`):** Read-only slide-over/sheet with line breakdown, `FromOrderLink.vue` (if created from an order), and invoice/edit/void actions. Client names/phones never appear in URLs.
 
 ---
 
-## 8. Cross-Cutting Components
+## 6. Screen: Inventory (`/farm/inventory`)
 
-Reusable pieces referenced across screens:
+> Detailed UX & technical spec: `docs/features/06-inventory.md`.
 
-- **Quantity input (trays + loose):** the canonical entry control. Accepts trays and optional loose eggs; converts to/from egg count. Used in Production and Sales forms. Reads eggs-per-tray from tenant settings (defaulted).
-- **Quantity display (trays + loose):** the read-only counterpart; formats an egg count as "X trays + Y" consistently everywhere (single shared helper).
-- **Size selector:** Small / Medium / Large / Jumbo. Segmented control or select. Categories sourced as data (extensible), not hardcoded.
-- **Status chip:** pending / complete, visually distinct.
-- **Fulfillment-type toggle:** delivery / on-site.
-- **Client selector:** searchable, with inline-create.
-- **Date field:** defaults to today; date picker for back-entry.
-- **Day-summary card:** groups multi-row production for a date.
-- **Add affordance:** context-aware top-bar button (desktop) / FAB (mobile).
-- **Toast/confirmation:** post-save feedback; brief, dismissible.
-- **Empty state:** consistent illustration/text + primary CTA, per screen.
-- **Confirm dialog:** only for genuinely destructive/inventory-affecting actions.
+**Purpose:** Live, read-only computed stock on hand (`good production − non-voided sales`), grouped by size.
+
+- **Summary (`InventoryTotalCard.vue`):** Total sellable trays + loose (and egg count) on hand, plus informational **Owed on open orders** (never subtracted from on-hand; there is no "Sellable" reserved figure).
+- **Per-size breakdown (`InventorySizeCard.vue`):** Cards ordered by farm size order showing on-hand trays + loose, `Owed` / `Short by` hints when open orders exceed stock, negative-stock explanatory note if sales were logged before production, and `Inactive size` badge for archived sizes that still hold non-zero stock or open order quantities.
+
+---
+
+## 7. Screen: Clients (`/farm/clients`) & Farm Settings (`/farm/settings`)
+
+> Detailed UX & technical specs: `docs/features/02-farm-settings.md` and `docs/features/03-clients.md`.
+
+### 7a. Clients (`/farm/clients`)
+- Searchable list (`ClientsToolbar.vue`, `ClientsList.vue`) with `Active` / `Inactive` (`archived_at`) filter (`ClientStatusBadge.vue`).
+- Add/edit via `ClientFormOverlay.vue` (`sheetUi(420)`), also reachable inline from `ClientPicker.vue` inside Order and Sale forms.
+- Clients are **never deleted**; archiving hides them from new order/sale pickers while keeping past sales intact. Names are unique per farm ignoring case and spacing.
+
+### 7b. Farm Settings (`/farm/settings`)
+- Farm profile, currency (`tenants.currency`, default `PHP` / `₱`), and `eggs_per_tray` setting (`SettingsSection.vue`).
+- **Egg Sizes manager (`SizesManager.vue`):** Create, rename (`SizeNameForm.vue`), reorder (`SizeRow.vue`), and archive/restore (`ArchiveSizeDialog.vue`, `ArchivedSizesCard.vue`) sizes. Sizes are never deleted, keep a stable `colorSlot`, and at least one active size is always enforced.
+
+---
+
+## 8. Cross-Cutting Components & Overlays
+
+See `.agents/skills/tamago-design-system/references/component-catalog.md` for the full component inventory:
+- **`QuantityInput.vue`:** Two-field **Trays + Loose** numeric entry (`inputmode="numeric"`, `size="xl"` / `≥ 44px`), backed by `shared/utils/quantity.ts`.
+- **`sheetUi(420 | 480 | 520 | 640)` (`app/utils/sheet-ui.ts`):** Form `UModal` preset — keyboard-aware bottom sheet (`useSheetKeyboard`) below `md`, centered `rounded-2xl` dialog at `md+`.
+- **`detailUi()` (`app/utils/sheet-ui.ts`):** Read-only detail `UModal` preset — bottom sheet below `md`, full-height `480px` right slide-over at `md+`.
+- **`SizeChipPicker.vue` & `ClientPicker.vue`:** Touch-friendly size chips and searchable client selector with inline client creation.
+- **`SyncStatusPill.vue` & `SyncConflictsModal.vue`:** Live offline/outbox/sync-issue indicator and conflict resolution modal.
 
 ---
 
 ## 9. Primary User Flows
 
-### Flow A — Log the morning's production (most frequent)
-`Dashboard → ＋ Add (or Production tab → ＋) → production form (date=today) → enter trays per size + rejects → Save → toast → back to Production list / Dashboard updates.`
-Target: under ~30 seconds, mostly steppers, minimal typing.
-
-### Flow B — Record a delivery order (to be fulfilled later)
-`Sales tab → ＋ Add → fulfillment=Delivery → pick client (or ＋ new) → size + trays + price (pre-filled) → Save (status=pending) → appears in Sales list & Dashboard "Pending".`
-Inventory not yet affected.
-
-### Flow C — Mark a delivery as delivered
-`Dashboard "Pending" or Sales (filter: Pending) → row → "Mark delivered" → confirm → status=complete, inventory decremented → toast.`
-
-### Flow D — Record an on-site/home sale (immediate)
-`Sales tab → ＋ Add → fulfillment=On-site → (client optional) → size + trays + price → Save (status=complete) → inventory decremented immediately.`
-
-### Flow E — Check what's on hand
-`Dashboard inventory card (glance) → tap → Inventory screen (per-size detail).`
-
-### Flow F — Add a customer
-`Clients tab → ＋ Add → name (+ optional contact/price) → Save.`  (Or inline from Flow B.)
-
-### Flow G — Review a customer's history
-`Clients → client → detail (their sales)` — or `Sales → filter by client`.
+- **Flow A — Log morning production:** `/farm` or `/farm/production` → `＋` → `ProductionFormOverlay` (date = today) → enter Trays + Loose per size + Rejects → Save → instant local OPFS write + toast.
+- **Flow B — Capture a customer order:** `/farm/orders` → `＋` → pick client (or inline `+ New client`) → add size lines (default prices pre-filled) + optional wanted-by date → Save (`requested`). Stock untouched.
+- **Flow C — Deliver an order:** `/farm/orders` → open order → `Deliver` (`DeliverOrderDialog`) → confirm/adjust delivered trays + loose → creates linked `delivery` Sale, deducts inventory, updates order status (`partially_fulfilled` or `fulfilled`).
+- **Flow D — Direct sale (on-site or direct delivery):** `/farm/sales` → `＋` → choose `On-site` (client optional) or `Delivery` (client required) → enter lines → Save → deducts inventory immediately; optional `Print invoice`.
+- **Flow E — Correct a mistaken sale:** `/farm/sales` → row menu → `Edit` (adjust lines/header) or `Void sale` (`SaleVoidDialog`) → restores stock while preserving audit sale number.
 
 ---
 
-## 10. Navigation Map (summary)
+## 10. Navigation Map
 
-```
-Auth
- └─(signed in)→ App shell (sidebar desktop / bottom tabs mobile)
-      ├─ Dashboard ──(card taps)──► Production / Inventory / Sales
-      ├─ Production ──► [list grouped by day] ──► Add/Edit production (modal/sheet)
-      ├─ Sales ──► [list, filter by status/type/client] ──► Add/Edit sale (modal/sheet)
-      │              └─ pending row ──► "Mark delivered"
-      ├─ Inventory ──► [per-size on-hand, read-only]
-      └─ Clients ──► [list] ──► Add/Edit client (modal/sheet) ──► (optional) Client detail
+```text
+Public (`/`) ──► Sign in (`/login`) ──► Onboarding (`/welcome` | `/no-farm`)
+                       │
+                       ├──► Farm App Shell (`/farm/*`, offline-first OPFS + sync)
+                       │      ├─ Dashboard (`/farm`)
+                       │      ├─ Production (`/farm/production`) ──► Log/Edit Sheet (`sheetUi(520)`)
+                       │      ├─ Orders (`/farm/orders`) ──► Detail (`detailUi`) / Deliver (`sheetUi(480)`) / Form
+                       │      ├─ Sales (`/farm/sales`) ──► Detail (`detailUi`) / Form (`sheetUi(640)`) / Invoice (`/farm/sales/[id]/invoice`)
+                       │      ├─ Inventory (`/farm/inventory`) [More tab on mobile]
+                       │      ├─ Clients (`/farm/clients`) [More tab on mobile] ──► Form (`sheetUi(420)`)
+                       │      └─ Settings (`/farm/settings`) [More tab / sidebar footer]
+                       │
+                       └──► Platform Admin Console (`/admin/login` → `/admin`, online control plane)
+                              ├─ Overview · Tenants & Invites · Users · Audit Logs · Sync Telemetry · Migrations
+                              └─ Tenant / Sync Inspector Drawers + `AdminTablePagination`
 ```
 
 ---
 
 ## 11. Responsive Behavior Summary
 
-| Element | Desktop (≥1024px) | Mobile (<768px) |
-|---|---|---|
-| Primary nav | Left sidebar | Bottom tab bar |
-| Add action | Top-bar button (context-aware) | FAB (context-aware) |
-| Add/edit forms | Centered modal | Full-screen sheet |
-| Lists (Production/Sales/Clients) | Table-style with columns | Stacked cards |
-| Dashboard | Multi-column card grid | Single-column, priority-ordered |
-| Quantity entry | Inputs/steppers | Large steppers + numeric keypad |
+| Element | Desktop (`≥ 1024px`, `lg`) | Tablet (`768–1023px`, `md`) | Mobile (`< 768px`) |
+|---|---|---|---|
+| Farm navigation | Expanded 224px sidebar | Collapsed 64px icon rail | 4 bottom tabs + `More` sheet |
+| Primary add action | Top-bar button | Top-bar button | Bottom-right FAB above tab bar |
+| Create/edit forms | Centered `UModal` (`sheetUi`) | Centered `UModal` (`sheetUi`) | Keyboard-aware bottom sheet (`sheetUi`) |
+| Read-only details | 480px right slide-over (`detailUi`) | 480px right slide-over (`detailUi`) | Bottom sheet (`detailUi`) |
+| Lists & Admin views | Tables (`hidden md:block`) | Tables (`hidden md:block`) | Stacked cards (`md:hidden`) |
 
 ---
 
-## 12. Explicitly deferred (not in v1 UI)
+## 12. Explicitly Out of Scope (v1)
 
-- User/role management, team collaboration, multi-user surfaces.
-- Invoicing / accounts-receivable screens (sales record price only).
-- Delivery routing/scheduling/maps.
-- Configurable dashboards / advanced analytics & charts beyond the fixed set.
-- Feed, mortality, health/vaccination, flock-management screens.
-- Offline UI states (deferred per design doc; may add "connection-resilient" polish later).
-- SaaS onboarding / public sign-up / billing screens (owner account provisioned in v1).
-- Settings screen beyond the minimum (eggs-per-tray setting may live in a minimal settings area or be defaulted).
+- Multi-user farm roles / staff permissions within a single farm (each farm has one owner in v1; multi-tenant fleet management lives strictly on `/admin`).
+- Accounts receivable / payment tracking (invoices print sale snapshots; payment collection status is not tracked).
+- Delivery route mapping / turn-by-turn scheduling.
+- Hen counts, lay-rate percentages, feed, mortality, or flock-health logs.
 
 ---
 
-## 13. Implementation Notes (Nuxt UI v4 + Tailwind CSS)
+## 13. Implementation Notes (Nuxt UI v4 + Tailwind CSS v4)
 
-The UI is built with **Nuxt UI v4** (the component library) on **Tailwind CSS**. These are one integrated system, not two separate choices — Nuxt UI is built on Tailwind and layers its own design-token/theming system on top. Implement the spec by **composing Nuxt UI components**, not building primitives from scratch.
-
-### ⚠️ Verify against current v4 docs before building
-Nuxt UI v4 is recent and the v3 → v4 transition changed component APIs, the theming/design-token approach, and how Tailwind is wired in. **Do not rely on memory or v3 patterns for v4 specifics.** When building, check the current Nuxt UI v4 documentation for exact component names, prop/slot APIs, theming config, and Tailwind setup. Pull the live docs as you go rather than assuming — this is the single most important note in this section.
-
-### Map spec components → Nuxt UI primitives
-Most cross-cutting components (§8) come from the library rather than hand-built. Confirm exact names/APIs against v4 docs, but expect to use library primitives for:
-- **Add/edit forms** (modal on desktop, sheet on mobile) → Nuxt UI modal / slideover components.
-- **List views** (Production / Sales / Clients desktop tables) → Nuxt UI table component.
-- **Form controls** (quantity steppers, price, date) → Nuxt UI input / number / date components.
-- **Client selector** (searchable, inline-create) → Nuxt UI select/combobox with search.
-- **Status chip** (pending / complete) → Nuxt UI badge.
-- **Fulfillment-type toggle** (delivery / on-site) → Nuxt UI segmented control / button group / radio group.
-- **Toast / confirmation** → Nuxt UI toast/notification system.
-- **Confirm dialog** → Nuxt UI modal/dialog.
-- **Navigation** (sidebar desktop / bottom tabs mobile) → Nuxt UI navigation primitives + responsive layout.
-- **Cards / empty states** → Nuxt UI card + composed content.
-
-### Genuinely custom components (build using Nuxt UI inputs underneath)
-These are domain-specific and won't exist in the library — build them, but use Nuxt UI's inputs as the underlying controls:
-- **Quantity input (trays + loose ↔ eggs):** the canonical entry control. Wraps Nuxt UI number inputs/steppers; owns the tray↔egg conversion (reads eggs-per-tray from tenant settings). Decide the single input convention here (two fields vs decimal-trays) and reuse everywhere.
-- **Quantity display (trays + loose):** shared read-only formatter for an egg count → "X trays + Y". One helper, used everywhere.
-- **Multi-size production entry form:** the per-size + rejects grid that writes multiple `(date, size, quality, count)` rows in one submit. Composed from Nuxt UI inputs.
-- **Day-summary production card:** groups a date's multiple production rows into one expandable card.
-
-### Theming & Design System Tokens (Finalized)
-- **Brand Palette:** **Golden Yolk** (`primary: 'amber'`), with rich amber-600 in light mode for direct sunlight readability in barns and vibrant golden yolk amber-400 in dark mode.
-- **Neutral Palette:** **Slate** (`neutral: 'slate'`), providing cool dark navy slate backgrounds (`bg-muted`: `oklch(27.9% 0.041 260.031)` / `#1d293d` dark, `#f8fafc` light; `bg-default`: `oklch(20.8% 0.042 265.755)` / `#0f172b` dark, `#ffffff` light).
-- **Typography:** DM Sans (`'DM Sans', sans-serif`), self-hosted via `@nuxt/fonts`.
-- **Corner Radius Scale:** `--ui-radius: 0.25rem` (base 4px radius, yielding crisp `rounded-2xl` = 16px cards, `rounded-xl` = 12px, `rounded-lg` = 8px controls, matching the owner's Figma design).
-- **Header Height:** `--ui-header-height: 3.5rem` (56px).
-- **Touch Targets:** Form inputs and buttons use size `xl` (40px base + 2px vertical padding = 44px touch-target minimum, C5).
-
-### Responsive implementation
-- The desktop-sidebar / mobile-bottom-tabs split (§11) is a layout concern — implement with a responsive app shell using Tailwind breakpoints, swapping the nav pattern at the `md`/`lg` boundary.
-- Forms: use the modal component on desktop and the slideover/sheet on mobile — check whether a single Nuxt UI component covers both responsively, or whether to switch by breakpoint.
-- Follow Nuxt UI v4's own responsive conventions where the library provides them rather than overriding with custom breakpoints.
+- **Use `.agents/skills/nuxt-ui/SKILL.md` and `.agents/skills/tamago-design-system/SKILL.md`** before designing or coding components. Never use Nuxt UI v3 APIs (`UFormGroup`, `UDivider`) or raw Tailwind gray classes (`text-gray-500`).
+- **Theme tokens (`app/app.config.ts`, `app/assets/css/main.css`):**
+  - **Brand Palette:** Golden Yolk (`primary: 'amber'` — `amber-600` light mode for barn sunlight contrast, `amber-400` dark mode) on `slate` neutrals.
+  - **Typography:** `DM Sans` (`--font-sans`) with `tabular-nums` for quantities and currency.
+  - **Geometry & Targets:** `--ui-radius: 0.25rem` (`rounded-2xl` cards/modals, `rounded-xl` nav/rows, `rounded-lg` inputs), `--ui-header-height: 3.5rem` (56px), `size="xl"` (`py-2.5`) / `min-h-11` for `≥ 44px` touch targets.
+- **Storybook:** Every component in `app/components/**/*.vue` maintains a paired `*.stories.ts` file.
 
 ---
 
-## 14. Initial Startup, Offline Boot & SPA Loading Template
+## 14. Initial Startup, Offline Boot & Sync UX
 
-### 0ms Native SPA Loading Template (`app/spa-loading-template.html`)
-Because the application runs in client-side SPA mode (`ssr: false`) with SQLite WASM executing in OPFS via a dedicated Web Worker, Nuxt injects `app/spa-loading-template.html` directly into the initial HTML document served by the Service Worker / CDN:
-- **Instant Paint (0ms):** Rendered immediately while client-side JavaScript chunks download and the Web Worker / SQLite WASM database initializes.
-- **Visual Design Tokens Alignment:**
-  - Background is bound to `var(--ui-bg-muted, #1d293d)` in dark mode and `var(--ui-bg-muted, #f8fafc)` in light mode, seamlessly matching the main canvas of the Dashboard and auth screens with zero brightness flash.
-  - Features the clean vector `AppLogo` egg in Golden Yolk Amber-400 (`#fbbf24`) with a gentle breathing pulse animation.
-  - Features a subtle environment badge (`dev` in local development, `farm` in production) and amber indeterminate progress bar.
-- **FOUC Prevention Script:** Contains a small synchronous inline `<script>` that reads `localStorage.getItem('nuxt-color-mode')` and `window.matchMedia('(prefers-color-scheme: dark)')` to immediately apply `.dark` and `.is-dark` classes before the first paint, preventing any white flashes on dark-mode devices.
+- **0ms Native SPA Loading Template (`app/spa-loading-template.html`):** Bound to `var(--ui-bg-muted)` (`#1d293d` dark / `#f8fafc` light) with synchronous FOUC dark-mode detection, Golden Yolk `AppLogo` pulse, and `dev`/`farm` badge while SQLite WASM boots in OPFS.
+- **Route Transitions:** `<NuxtLoadingIndicator color="var(--ui-primary)" :height="3" />` in `app/app.vue`.
+- **Offline-First & Multi-Device Guards (Features 08 & 12):**
+  - Local reads/mutations complete offline at 0ms; `SyncStatusPill.vue` communicates `Cloud synced`, `Syncing...`, `Offline`, `{N} saved offline`, or `{N} sync issue(s)` (`SyncConflictsModal.vue`).
+  - `OpfsLockOverlay.vue` prevents concurrent multi-tab corruption; `ConfirmReplaceLocalDialog.vue` protects unsynced local data before account/tenant switches.
 
-### Route Transitions (`NuxtLoadingIndicator`)
-- Rendered in `app/app.vue`: `<NuxtLoadingIndicator color="var(--ui-primary)" :height="3" />`.
-- Provides a thin 3px Golden Yolk amber progress bar at the very top of the screen during client-side route navigation.
+---
+
+## 15. Platform Admin Console (`/admin`)
+
+> Detailed UX & technical specs: `docs/features/10-admin-dashboard-and-control-plane.md`, `docs/features/11-ssr-admin-and-farm-routing.md`, and `docs/features/13-admin-table-pagination.md`.
+
+- **Purpose:** Internal operator console backed by online `/api/admin/*` endpoints and Control DB queries.
+- **Structure (`app/pages/admin/index.vue`, `app/components/admin/*`):** `AdminNavShell.vue` with tabs for Overview, Tenants & Invite Codes, Users, Audit Logs, Sync Telemetry, and Fleet Migrations, plus `AdminTenantDrawer.vue` and `AdminSyncInspectorDrawer.vue`.
+- **Table, Search & Pagination Conventions:**
+  - Desktop tables (`hidden md:block`) + mobile card stacks (`md:hidden`) usable down to `~375px`.
+  - Search inputs debounce `~250–300ms` and reset `page = 1` on query/filter change.
+  - Shared `AdminTablePagination.vue` (`UPagination` + `Showing X–Y of Z` + `Rows per page`), hidden completely when `total === 0` (never rendering `"Showing 1–0 of 0"`).

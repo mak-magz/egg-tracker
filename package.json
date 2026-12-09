@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "bun run test:unit",
-    "test:unit": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:storybook": "vitest run --project storybook",
     "test:e2e": "playwright test",
     "db:generate:control": "drizzle-kit generate --config=drizzle.control.config.ts",
     "db:generate:tenant": "drizzle-kit generate --config=drizzle.tenant.config.ts",
@@ -22,7 +23,9 @@
     "db:push:tenant": "drizzle-kit push --config=drizzle.tenant.config.ts",
     "provision": "bun --env-file=.env server/cli/provision.ts",
     "emulator": "firebase emulators:start",
-    "check:build": "node scripts/check-build-secrets.mjs"
+    "check:build": "node scripts/check-build-secrets.mjs",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "dependencies": {
     "@iconify-json/lucide": "^1.2.140",
@@ -35,7 +38,7 @@
     "chart.js": "^4.6.1",
     "drizzle-orm": "^0.45.4",
     "firebase": "^13.1.0",
-    "firebase-admin": "^14.5.0",
+    "firebase-admin": "^13.2.0",
     "nuxt": "4.5.2",
     "nuxt-vuefire": "^1.1.2",
     "tailwindcss": "^4.3.3",
@@ -43,11 +46,18 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@chromatic-com/storybook": "^5.6.1",
     "@nuxt/eslint": "^1.17.0",
+    "@nuxtjs/storybook": "11.0.0-alpha.2",
     "@playwright/test": "1.63.0",
+    "@storybook/addon-docs": "11.0.0",
+    "@storybook/addon-mcp": "11.0.0",
+    "@storybook/addon-vitest": "11.0.0",
     "@types/node": "^24.19.1",
+    "@vitest/browser-playwright": "5.0.3",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10.12.0",
+    "storybook": "11.0.0",
     "typescript": "~6.0.3",
     "vitest": "^5.0.3",
     "vue-tsc": "^3.3.12"

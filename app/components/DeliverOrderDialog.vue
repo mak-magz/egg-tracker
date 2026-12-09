@@ -66,15 +66,15 @@ function buildRows(order: Order): Row[] {
   })
 }
 
-watch(open, (isOpen) => {
-  if (!isOpen || !props.order) return
+watch([open, () => props.order], ([isOpen, order]) => {
+  if (!isOpen || !order) return
   date.value = props.today
-  rows.value = buildRows(props.order)
+  rows.value = buildRows(order)
   alertMessage.value = null
   serverShortfall.value = null
   props.mutations.resetDeliver()
   void onHand.ensure(rows.value.map(r => r.sizeId))
-})
+}, { immediate: true })
 
 const busy = computed(() => (props.order ? props.mutations.pendingIds.value.includes(props.order.id) : false))
 
@@ -345,6 +345,7 @@ const ui = sheetUi(480)
             color="warning"
             variant="soft"
             icon="i-lucide-triangle-alert"
+            class="shrink-0"
           >
             <template #description>
               <p class="font-medium">

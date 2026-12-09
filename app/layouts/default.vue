@@ -18,6 +18,13 @@ const route = useRoute()
 const { me, status: meStatus, ensure } = useMe()
 const { signOut } = useAuthActions()
 const { isFree } = useTier()
+const { failedCount, openConflictsModal } = useSync()
+const conflictBannerDismissed = ref(false)
+watch(failedCount, (nextVal, prevVal) => {
+  if (nextVal > (prevVal ?? 0)) {
+    conflictBannerDismissed.value = false
+  }
+})
 const account = computed(() => ({ farmName: me.value?.farm?.name || 'My Farm', email: me.value?.email ?? '' }))
 const farmLoadFailed = computed(() => meStatus.value === 'error')
 const retrying = ref(false)
@@ -66,7 +73,10 @@ watch(() => route.path, () => {
 
 // Pages that aren't nav destinations (the 404) set `definePageMeta({ title })`; none is highlighted.
 const title = computed(() => activeItem.value?.title ?? route.meta.title ?? 'Tamago')
-useHead({ title: computed(() => `${title.value} · Tamago`) })
+useHead({
+  title: computed(() => `${title.value} · Tamago`),
+  meta: [{ name: 'robots', content: 'noindex, nofollow' }],
+})
 // A page that sets its own subtitle (Clients: "5 customers") declares `ownSubtitle` in its page meta, so the server and
 // the client's first render agree: no subtitle until the page has set one (utils/shell-subtitle.ts).
 const { override: subtitleOverride } = useShellSubtitle()
@@ -84,7 +94,7 @@ const subtitle = computed(() => resolveShellSubtitle({
 const router = useRouter()
 function goBack() {
   if (import.meta.client && window.history.state?.back) router.back()
-  else void navigateTo('/')
+  else void navigateTo('/farm')
 }
 
 // The phone bar's More sheet (feature 05 AC1). Closed by any route change, so a row tap just navigates.
@@ -161,6 +171,12 @@ const navUi = computed(() => ({
       unit="px"
       :persistent="false"
     >
+      <a
+        href="#main-content"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-xl focus:bg-default focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-highlighted focus:shadow-lg focus:ring-2 focus:ring-primary"
+      >
+        Skip to content
+      </a>
       <UDashboardSidebar
         v-model:collapsed="collapsed"
         collapsible
@@ -224,7 +240,7 @@ const navUi = computed(() => ({
                 </span>
               </div>
               <NuxtLink
-                to="/settings"
+                to="/farm/settings"
                 class="shrink-0 font-semibold text-primary hover:underline text-[11px]"
               >
                 {{ isFree ? 'Upgrade' : 'Settings' }}
@@ -302,12 +318,46 @@ const navUi = computed(() => ({
         <template #body>
           <!-- Bottom padding below md clears the fixed tab bar (64px + safe area), plus the FAB (84px)
                on screens that have one, so the last card scrolls clear of both (AC31). -->
-          <div
-            class="mx-auto w-full max-w-[1120px] md:pb-0"
+          <main
+            id="main-content"
+            tabindex="-1"
+            class="mx-auto w-full max-w-[1120px] md:pb-0 focus:outline-none"
             :class="hasFab ? 'pb-[calc(4rem+env(safe-area-inset-bottom)+84px)]' : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'"
           >
+            <UAlert
+              v-if="failedCount > 0 && !conflictBannerDismissed"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-alert-triangle"
+              :title="`${failedCount} offline change${failedCount === 1 ? '' : 's'} couldn't be synced to the cloud.`"
+              description="Your local records remain safe on this phone."
+              class="mb-4"
+            >
+              <template #actions>
+                <div class="flex items-center gap-2 mt-2 sm:mt-0">
+                  <UButton
+                    size="sm"
+                    color="warning"
+                    variant="solid"
+                    class="min-h-11"
+                    @click="openConflictsModal"
+                  >
+                    Review Issues
+                  </UButton>
+                  <UButton
+                    size="sm"
+                    color="neutral"
+                    variant="ghost"
+                    icon="i-lucide-x"
+                    aria-label="Dismiss alert"
+                    class="min-h-11"
+                    @click="conflictBannerDismissed = true"
+                  />
+                </div>
+              </template>
+            </UAlert>
             <slot />
-          </div>
+          </main>
         </template>
       </UDashboardPanel>
 
@@ -324,6 +374,7 @@ const navUi = computed(() => ({
 
       <AppBottomTabs v-model:more-open="moreOpen" />
       <AppMoreSheet v-model:open="moreOpen" />
+      <SyncConflictsModal />
     </UDashboardGroup>
   </div>
 </template>

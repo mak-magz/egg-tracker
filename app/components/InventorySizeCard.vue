@@ -8,6 +8,9 @@ import { shortByEggs } from '#shared/utils/inventory'
 import { formatQty, formatQtySigned } from '#shared/utils/quantity'
 
 const props = defineProps<{ size: InventorySize, eggsPerTray: number }>()
+const emit = defineEmits<{ adjust: [sizeId: string] }>()
+
+const canAdjust = computed(() => props.size.active || props.size.onHandEggs !== 0)
 
 const trays = computed(() => formatQtySigned(props.size.onHandEggs, props.eggsPerTray))
 const eggsLine = computed(() => eggsOnHandLine(props.size.onHandEggs))
@@ -21,13 +24,21 @@ const color = computed(() => sizeColor(props.size.colorSlot))
 </script>
 
 <template>
-  <div
-    role="group"
-    :aria-label="INVENTORY_COPY.groupLabel(size.name, trays)"
-    class="rounded-2xl border bg-default p-5 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between group"
-    :class="negative ? 'border-red-200 dark:border-red-900/50' : 'border-default/70 hover:border-default'"
+  <component
+    :is="canAdjust ? 'button' : 'div'"
+    :type="canAdjust ? 'button' : undefined"
+    :role="canAdjust ? undefined : 'group'"
+    :aria-label="canAdjust ? `${INVENTORY_COPY.groupLabel(size.name, trays)}. ${INVENTORY_COPY.adjustCard}` : INVENTORY_COPY.groupLabel(size.name, trays)"
+    class="w-full text-left rounded-2xl border bg-default p-5 shadow-xs transition-all duration-200 flex flex-col justify-between group"
+    :class="[
+      negative ? 'border-red-200 dark:border-red-900/50' : 'border-default/70',
+      canAdjust
+        ? 'cursor-pointer hover:shadow-md hover:border-primary/40 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
+        : '',
+    ]"
+    @click="canAdjust ? emit('adjust', size.id) : undefined"
   >
-    <div>
+    <div class="w-full">
       <!-- Header: Size pill + Stock health indicator -->
       <div class="flex items-center justify-between gap-2">
         <div
@@ -96,39 +107,52 @@ const color = computed(() => sizeColor(props.size.colorSlot))
       </div>
     </div>
 
-    <!-- Footer: Owed status & Short alert -->
+    <!-- Footer: Owed status & Short alert + Adjust quick action cue -->
     <div
-      class="mt-5 pt-3.5 border-t border-default/60 flex items-center justify-between text-xs"
+      class="w-full mt-5 pt-3.5 border-t border-default/60 flex flex-col gap-2 text-xs"
       :class="negative ? 'border-red-100 dark:border-red-950/80' : ''"
     >
-      <div
-        class="flex items-center gap-1.5"
-        :class="owed ? 'text-blue-600 dark:text-blue-400 font-semibold' : 'text-muted'"
-      >
-        <UIcon
-          name="i-lucide-truck"
-          class="size-3.5 shrink-0"
-        />
-        <span>{{ INVENTORY_COPY.owedSize }}:</span>
+      <div class="flex items-center justify-between gap-2">
+        <div
+          class="flex items-center gap-1.5"
+          :class="owed ? 'text-blue-600 dark:text-blue-400 font-semibold' : 'text-muted'"
+        >
+          <UIcon
+            name="i-lucide-truck"
+            class="size-3.5 shrink-0"
+          />
+          <span>{{ INVENTORY_COPY.owedSize }}:</span>
+        </div>
+        <span
+          v-if="short"
+          class="font-black text-red-600 dark:text-red-400 tabular-nums bg-red-500/10 px-2 py-0.5 rounded-md"
+        >
+          {{ short }}
+        </span>
+        <span
+          v-else-if="owed"
+          class="font-bold text-blue-600 dark:text-blue-400 tabular-nums bg-blue-500/10 px-2 py-0.5 rounded-md"
+        >
+          {{ owed }}
+        </span>
+        <span
+          v-else
+          class="font-bold text-muted tabular-nums"
+        >
+          0 trays
+        </span>
       </div>
-      <span
-        v-if="short"
-        class="font-black text-red-600 dark:text-red-400 tabular-nums bg-red-500/10 px-2 py-0.5 rounded-md"
+      <div
+        v-if="canAdjust"
+        aria-hidden="true"
+        class="flex items-center justify-end gap-1 text-xs font-medium text-muted group-hover:text-primary transition-colors"
       >
-        {{ short }}
-      </span>
-      <span
-        v-else-if="owed"
-        class="font-bold text-blue-600 dark:text-blue-400 tabular-nums bg-blue-500/10 px-2 py-0.5 rounded-md"
-      >
-        {{ owed }}
-      </span>
-      <span
-        v-else
-        class="font-bold text-muted tabular-nums"
-      >
-        0 trays
-      </span>
+        <span>{{ INVENTORY_COPY.adjustCard }}</span>
+        <UIcon
+          name="i-lucide-chevron-right"
+          class="size-3.5 transition-transform group-hover:translate-x-0.5"
+        />
+      </div>
     </div>
-  </div>
+  </component>
 </template>

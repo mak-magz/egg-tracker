@@ -103,6 +103,7 @@ const inputRef = useTemplateRef<{ inputRef: HTMLInputElement | null }>('input')
 onMounted(() => {
   // The owner just tapped Add size / Edit, so the keypad opening is expected. Edit pre-selects the name.
   const el = inputRef.value?.inputRef
+  if (el?.closest('#storybook-docs')) return
   el?.focus()
   if (isEdit.value) el?.select()
   el?.scrollIntoView({ block: 'center' })

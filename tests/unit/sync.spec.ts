@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe, expect, it, vi } from 'vitest'
 import { compareSequenceNumbers, formatSequenceNumber, parseSequenceNumber } from '../../core/utils/sequence'
 import { farmBackupSnapshotSchema } from '../../app/local/export'
 
@@ -90,5 +91,203 @@ describe('Conflict Resolution Logic (AC10, AC11)', () => {
 
     expect(existingUpdatedAt > olderMutationOccurredAt).toBe(true)
     expect(existingUpdatedAt > newerMutationOccurredAt).toBe(false)
+  })
+})
+
+describe('Cloud Snapshot Export & Farm Summary (Cloud Sync on Login)', () => {
+  it('toFarmSummary includes onboardingCompleted = true and premium tier flags', async () => {
+    const { toFarmSummary } = await import('../../core/repositories/tenants')
+    const summary = toFarmSummary({
+      id: 'tenant-1',
+      name: 'Happy Hens',
+      eggs_per_tray: 30,
+      currency: 'PHP',
+      sizes: [
+        { id: 's1', name: 'Large', sort_order: 0, color_slot: 0, archived_at: null },
+      ],
+    })
+
+    expect(summary.onboardingCompleted).toBe(true)
+    expect(summary.tier).toBe('premium')
+    expect(summary.isFree).toBe(false)
+    expect(summary.name).toBe('Happy Hens')
+  })
+
+  it('exportTenantSnapshot dispatches sync_export_snapshot and returns payload', async () => {
+    const { exportTenantSnapshot } = await import('../../server/repositories/sync')
+    const mockDb = {
+      tenantId: 'tenant-1',
+      client: {
+        rpc: async (fn: string) => {
+          if (fn === 'sync_export_snapshot') {
+            return {
+              data: {
+                snapshot: {
+                  deviceId: 'D1',
+                  farmSettings: { name: 'Happy Hens', eggsPerTray: 30, currency: 'PHP' },
+                  sizes: [{ id: 's1', name: 'Large', sortOrder: 0, colorSlot: 0, archivedAt: null }],
+                  clients: [],
+                  production: [],
+                  orders: [],
+                  orderLines: [],
+                  sales: [],
+                  saleLines: [],
+                  localCounters: [{ id: 'sale', nextNumber: 1 }],
+                },
+                latestVersion: 5,
+              },
+              error: null,
+            }
+          }
+          return { data: null, error: { code: 'unknown' } }
+        },
+      },
+    }
+
+    const result = await exportTenantSnapshot(mockDb as any)
+    expect(result.latestVersion).toBe(5)
+    expect(result.snapshot.farmSettings?.name).toBe('Happy Hens')
+    expect(result.snapshot.sizes?.length).toBe(1)
+  })
+
+  it('verifies LocalWorkerClient formats importSnapshot and markSnapshotExported calls', async () => {
+    const { LocalWorkerClient } = await import('../../app/local/client')
+    const client = new LocalWorkerClient()
+    const callWorkerSpy = vi.spyOn(client, 'callWorker').mockResolvedValue({ success: true } as any)
+
+    const dummySnapshot = { sizes: [], production: [] }
+    await client.importSnapshot(dummySnapshot, 7)
+    expect(callWorkerSpy).toHaveBeenCalledWith('IMPORT_SNAPSHOT', {
+      snapshot: dummySnapshot,
+      latestVersion: 7,
+    })
+
+    await client.markSnapshotExported(12)
+    expect(callWorkerSpy).toHaveBeenCalledWith('MARK_SNAPSHOT_EXPORTED', {
+      baseVersion: 12,
+    })
+
+    await client.updateSyncState({
+      status: 'synced',
+      lastPulledVersion: 12,
+      lastPushedAt: '2026-11-10T00:00:00.000Z',
+    })
+    expect(callWorkerSpy).toHaveBeenCalledWith('UPDATE_SYNC_STATE', {
+      status: 'synced',
+      lastPulledVersion: 12,
+      lastPushedAt: '2026-11-10T00:00:00.000Z',
+    })
+  })
+})
+
+describe('Inventory Adjustments Backup & Local Replace Guard', () => {
+  it('farmBackupSnapshotSchema.parse preserves inventoryAdjustments and adjustmentSubmissions (snake_case & camelCase)', () => {
+    const snakeCaseSnapshot = {
+      version: 1,
+      exportedAt: '2026-12-08T00:00:00.000Z',
+      sizes: [{ id: 's1', name: 'Small', sort_order: 0, color_slot: 0 }],
+      clients: [],
+      production: [],
+      productionSubmissions: [
+        { id: 'ps1', produced_on: '2026-12-08', had_before: 0, created_at: '2026-12-08T00:00:00.000Z', updated_at: '2026-12-08T00:00:00.000Z' },
+      ],
+      sales: [],
+      inventoryAdjustments: [
+        {
+          id: 'adj-1',
+          adjusted_on: '2026-12-08',
+          size_id: 's1',
+          delta_eggs: -5,
+          reason: 'damaged' as const,
+          notes: 'Cracked in tray',
+          voided_at: null,
+          created_at: '2026-12-08T01:00:00.000Z',
+          updated_at: '2026-12-08T01:00:00.000Z',
+        },
+      ],
+      adjustmentSubmissions: [
+        {
+          id: 'sub-1',
+          adjustment_id: 'adj-1',
+          payload_hash: 'hash-1',
+          created_at: '2026-12-08T01:00:00.000Z',
+          updated_at: '2026-12-08T01:00:00.000Z',
+        },
+      ],
+    }
+
+    const parsedSnake = farmBackupSnapshotSchema.parse(snakeCaseSnapshot)
+    expect(parsedSnake.productionSubmissions).toEqual(snakeCaseSnapshot.productionSubmissions)
+    expect(parsedSnake.inventoryAdjustments).toEqual(snakeCaseSnapshot.inventoryAdjustments)
+    expect(parsedSnake.adjustmentSubmissions).toEqual(snakeCaseSnapshot.adjustmentSubmissions)
+
+    const camelCaseSnapshot = {
+      version: 1,
+      exportedAt: '2026-12-08T00:00:00.000Z',
+      sizes: [{ id: 's1', name: 'Small', sortOrder: 0, colorSlot: 0 }],
+      clients: [],
+      production: [],
+      productionSubmissions: [
+        { id: 'ps2', producedOn: '2026-12-08', hadBefore: false, createdAt: '2026-12-08T00:00:00.000Z', updatedAt: '2026-12-08T00:00:00.000Z' },
+      ],
+      sales: [],
+      inventoryAdjustments: [
+        {
+          id: 'adj-2',
+          adjustedOn: '2026-12-08',
+          sizeId: 's1',
+          deltaEggs: 12,
+          reason: 'recount' as const,
+          notes: null,
+          voidedAt: null,
+          createdAt: '2026-12-08T02:00:00.000Z',
+          updatedAt: '2026-12-08T02:00:00.000Z',
+        },
+      ],
+      adjustmentSubmissions: [
+        {
+          id: 'sub-2',
+          adjustmentId: 'adj-2',
+          payloadHash: 'hash-2',
+          createdAt: '2026-12-08T02:00:00.000Z',
+          updatedAt: '2026-12-08T02:00:00.000Z',
+        },
+      ],
+    }
+
+    const parsedCamel = farmBackupSnapshotSchema.parse(camelCaseSnapshot)
+    expect(parsedCamel.productionSubmissions).toEqual(camelCaseSnapshot.productionSubmissions)
+    expect(parsedCamel.inventoryAdjustments).toEqual(camelCaseSnapshot.inventoryAdjustments)
+    expect(parsedCamel.adjustmentSubmissions).toEqual(camelCaseSnapshot.adjustmentSubmissions)
+  })
+
+  it('summarizeLocalData returns adjustments count and formatLocalDataSummaryItems formats stock adjustments', async () => {
+    const { summarizeLocalData } = await import('../../app/local/sync-helpers')
+    const { formatLocalDataSummaryItems } = await import('../../app/composables/useLocalReplaceGuard')
+
+    const mockDriver = {
+      exec: vi.fn(),
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM inventory_adjustments')) return [{ count: 2 }]
+        if (sql.includes('FROM sizes')) {
+          return [
+            { id: '1', name: 'Small', archived_at: null, default_price: null },
+            { id: '2', name: 'Medium', archived_at: null, default_price: null },
+            { id: '3', name: 'Large', archived_at: null, default_price: null },
+            { id: '4', name: 'Jumbo', archived_at: null, default_price: null },
+          ]
+        }
+        if (sql.includes('FROM farm_settings')) return [{ farm_name: 'My Farm' }]
+        if (sql.includes('FROM sync_state')) return [{ owner_uid: null }]
+        return [{ count: 0 }]
+      }),
+    }
+
+    const summary = await summarizeLocalData(mockDriver as any)
+    expect(summary.hasData).toBe(true)
+    expect(summary.adjustments).toBe(2)
+
+    expect(formatLocalDataSummaryItems({ ...summary, adjustments: 1 })).toContain('1 stock adjustment')
+    expect(formatLocalDataSummaryItems({ ...summary, adjustments: 2 })).toContain('2 stock adjustments')
   })
 })

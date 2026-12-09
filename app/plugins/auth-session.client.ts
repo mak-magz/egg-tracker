@@ -3,20 +3,28 @@
 //   themselves, run the session-expired flow.
 // - bfcache: a page restored from the back/forward cache after sign-out reloads (then the guard runs).
 import { onAuthStateChanged } from 'firebase/auth'
+import { registerSessionExpiredHandler } from '~/composables/useTier'
 
-export default defineNuxtPlugin(() => {
+export default defineNuxtPlugin((nuxtApp) => {
   const auth = useFirebaseAuth()
   const user = useCurrentUser()
   const router = useRouter()
   const signingOut = useState('auth:signingOut', () => false)
+  const { handleSessionExpired } = useAuthActions()
+
+  registerSessionExpiredHandler(() => nuxtApp.runWithContext(() => handleSessionExpired()))
 
   function onSessionLost() {
     if (signingOut.value) return
-    const { isFree } = useTier()
-    if (isFree.value) return
-    const level = router.currentRoute.value.meta.auth ?? 'farm'
-    if (level !== 'farm' && level !== 'user') return
-    useAuthActions().handleSessionExpired()
+    const currentPath = router.currentRoute.value.path || ''
+    if (currentPath.startsWith('/admin')) return
+    nuxtApp.runWithContext(() => {
+      const { isFree } = useTier()
+      if (isFree.value) return
+      const level = router.currentRoute.value.meta.auth ?? 'farm'
+      if (level !== 'farm' && level !== 'user') return
+      void handleSessionExpired()
+    })
   }
 
   let hadUser = !!user.value

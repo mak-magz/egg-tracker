@@ -2,7 +2,11 @@
 // (SSR forwards cookies via useRequestFetch) and kept in useState, so it's in the SSR payload and
 // the shell never renders without it.
 // In Feature 08 (Offline-first), unauthenticated visitors load their local farm from local SQLite WASM.
+import { getApps } from 'firebase/app'
+import { getAuth } from 'firebase/auth'
 import type { FarmSize, MeResponse } from '#shared/types/api'
+import { isNetworkError } from '~/utils/auth-errors'
+import { localWorker } from '../local/client'
 import { localRouter } from '../local/router'
 import { useTier } from './useTier'
 
@@ -13,20 +17,86 @@ export type MeEnsureResult = 'ready' | 'unauthenticated' | 'error'
 // Deduplicates concurrent ensure() calls per app instance (per request on the server).
 const inflight = new WeakMap<object, Promise<MeEnsureResult>>()
 
+function getHttpStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null
+  const e = err as { statusCode?: unknown, status?: unknown, response?: { status?: unknown } }
+  const code = e.statusCode ?? e.status ?? e.response?.status
+  return typeof code === 'number' ? code : null
+}
+
+function getCurrentFirebaseUid(): string | null {
+  try {
+    const apps = getApps()
+    if (apps.length > 0) {
+      const auth = getAuth(apps[0])
+      return auth?.currentUser?.uid ?? null
+    }
+  }
+  catch {
+    // Ignore Firebase app lookup errors
+  }
+  try {
+    const auth = useFirebaseAuth()
+    return auth?.currentUser?.uid ?? null
+  }
+  catch {
+    return null
+  }
+}
+
 export function useMe() {
   const nuxtApp = useNuxtApp()
   const requestFetch = useRequestFetch()
   const me = useState<MeResponse | null>('me', () => null)
   const status = useState<MeStatus>('me:status', () => 'idle')
 
+  async function canAccessLocalOpfs(requireMatchingOwner: boolean): Promise<boolean> {
+    let summaryOwnerUid: string | null
+    try {
+      const summary = await localWorker.getLocalDataSummary()
+      summaryOwnerUid = summary?.ownerUid ?? null
+    }
+    catch {
+      summaryOwnerUid = null
+    }
+
+    if (!summaryOwnerUid) return true
+    if (!requireMatchingOwner) return false
+
+    const currentUid = getCurrentFirebaseUid()
+    return Boolean(currentUid && summaryOwnerUid === currentUid)
+  }
+
   async function load(): Promise<MeEnsureResult> {
     status.value = 'loading'
     try {
+      if (import.meta.server) {
+        me.value = null
+        status.value = 'idle'
+        return 'unauthenticated'
+      }
+
+      // Defense-in-depth: Never query local SQLite worker on admin routes
+      if (typeof window !== 'undefined') {
+        const currentPath = window.location.pathname
+        if (currentPath.startsWith('/admin') || currentPath.startsWith('/login/admin')) {
+          me.value = null
+          status.value = 'idle'
+          return 'unauthenticated'
+        }
+      }
+
       const { isFree, getAuthToken } = useTier()
 
       // Free / Offline mode (Feature 08 AC1):
-      // Free users operate 100% locally via SQLite WASM in OPFS with ZERO network HTTP traffic.
+      // Free users operate 100% locally via SQLite WASM in OPFS with ZERO network HTTP traffic,
+      // unless OPFS is owner-locked to a cloud user.
       if (isFree.value) {
+        if (!(await canAccessLocalOpfs(false))) {
+          me.value = null
+          status.value = 'idle'
+          return 'unauthenticated'
+        }
         const localMe = await localRouter.dispatch<MeResponse>('/api/me')
         me.value = { ...localMe, isFree: true, tier: 'free' }
         status.value = 'ready'
@@ -36,7 +106,12 @@ export function useMe() {
       // Premium mode: check for valid auth token before making any network call
       const token = await getAuthToken()
       if (!token) {
-        // Premium tier but unauthenticated / token expired: fall back to local SQLite without failing
+        // Offline / unauthenticated Premium fallback: block if OPFS is locked to another or unknown user
+        if (!(await canAccessLocalOpfs(true))) {
+          me.value = null
+          status.value = 'idle'
+          return 'unauthenticated'
+        }
         const localMe = await localRouter.dispatch<MeResponse>('/api/me')
         me.value = { ...localMe, isFree: false, tier: 'premium' }
         status.value = 'ready'
@@ -53,8 +128,34 @@ export function useMe() {
         status.value = 'ready'
         return 'ready'
       }
-      catch {
-        // Fall back to local SQLite WASM if offline / network error
+      catch (err) {
+        const httpStatus = getHttpStatus(err)
+        if (httpStatus === 401 || httpStatus === 403) {
+          me.value = null
+          status.value = 'idle'
+          if (httpStatus === 401) {
+            try {
+              await nuxtApp.runWithContext(() => useAuthActions().handleSessionExpired())
+            }
+            catch {
+              // Ignore if outside Nuxt context
+            }
+          }
+          return 'unauthenticated'
+        }
+
+        if (!isNetworkError(err) && httpStatus !== null) {
+          me.value = null
+          status.value = 'error'
+          return 'error'
+        }
+
+        // Fall back to local SQLite WASM only on true network/offline failures (respecting ownerUid)
+        if (!(await canAccessLocalOpfs(true))) {
+          me.value = null
+          status.value = 'idle'
+          return 'unauthenticated'
+        }
         const localMe = await localRouter.dispatch<MeResponse>('/api/me')
         me.value = { ...localMe, isFree: false, tier: 'premium' }
         status.value = 'ready'

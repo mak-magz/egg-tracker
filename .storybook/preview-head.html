@@ -1,0 +1,15 @@
+<script>
+  window.__TAMAGO_STORYBOOK__ = true;
+  document.cookie = 'tamago_onboarded=true; path=/; SameSite=Lax';
+  window.__NUXT_COLOR_MODE__ = window.__NUXT_COLOR_MODE__ || {
+    preference: 'light',
+    value: 'light',
+    getColorScheme: function () { return 'light'; },
+    addColorScheme: function (value) {
+      if (value) document.documentElement.classList.add(value);
+    },
+    removeColorScheme: function (value) {
+      if (value) document.documentElement.classList.remove(value);
+    },
+  };
+</script>

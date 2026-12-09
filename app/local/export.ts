@@ -17,6 +17,8 @@ export const farmBackupSnapshotSchema = z.object({
     colorSlot: z.number().optional(),
     archived_at: z.string().nullable().optional(),
     archivedAt: z.string().nullable().optional(),
+    default_price: z.number().nullable().optional(),
+    defaultPrice: z.number().nullable().optional(),
   })),
   clients: z.array(z.object({
     id: z.string(),
@@ -37,6 +39,17 @@ export const farmBackupSnapshotSchema = z.object({
     quality: z.enum(['good', 'reject']),
     eggs: z.number(),
   })),
+  productionSubmissions: z.array(z.object({
+    id: z.string(),
+    produced_on: z.string().optional(),
+    producedOn: z.string().optional(),
+    had_before: z.union([z.number(), z.boolean()]).optional(),
+    hadBefore: z.union([z.number(), z.boolean()]).optional(),
+    created_at: z.string().optional(),
+    createdAt: z.string().optional(),
+    updated_at: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })).optional(),
   sales: z.array(z.object({
     id: z.string(),
     sale_number: z.string().optional(),
@@ -67,6 +80,34 @@ export const farmBackupSnapshotSchema = z.object({
   })).optional(),
   orders: z.array(z.record(z.string(), z.any())).optional(),
   orderLines: z.array(z.record(z.string(), z.any())).optional(),
+  inventoryAdjustments: z.array(z.object({
+    id: z.string(),
+    adjusted_on: z.string().optional(),
+    adjustedOn: z.string().optional(),
+    size_id: z.string().optional(),
+    sizeId: z.string().optional(),
+    delta_eggs: z.number().optional(),
+    deltaEggs: z.number().optional(),
+    reason: z.enum(['damaged', 'spoiled', 'personal_use', 'other', 'recount']),
+    notes: z.string().nullable().optional(),
+    voided_at: z.string().nullable().optional(),
+    voidedAt: z.string().nullable().optional(),
+    created_at: z.string().optional(),
+    createdAt: z.string().optional(),
+    updated_at: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })).optional(),
+  adjustmentSubmissions: z.array(z.object({
+    id: z.string(),
+    adjustment_id: z.string().optional(),
+    adjustmentId: z.string().optional(),
+    payload_hash: z.string().optional(),
+    payloadHash: z.string().optional(),
+    created_at: z.string().optional(),
+    createdAt: z.string().optional(),
+    updated_at: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })).optional(),
 })
 
 export type FarmBackupSnapshot = z.infer<typeof farmBackupSnapshotSchema>
@@ -213,5 +254,5 @@ export async function exportClientsCsv(): Promise<void> {
 export async function importFarmSnapshotFromJson(jsonString: string): Promise<void> {
   const parsed = JSON.parse(jsonString)
   const validated = farmBackupSnapshotSchema.parse(parsed)
-  await localWorker.importSnapshot(validated)
+  await localWorker.importSnapshot(validated, undefined, { tier: 'free' })
 }

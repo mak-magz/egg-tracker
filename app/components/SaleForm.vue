@@ -226,11 +226,14 @@ const footerTotalText = computed(() => {
 })
 
 // ---- On-hand hints (AC25) -----------------------------------------------------------------------------
-watchEffect(() => {
-  if (linked.value) return
-  const ids = lines.value.map(l => l.sizeId)
-  if (ids.length) void onHand.ensure(ids)
-})
+watch(
+  [linked, () => lines.value.map(l => l.sizeId)] as const,
+  ([isLinked, ids]) => {
+    if (isLinked || ids.length === 0) return
+    void onHand.ensure(ids)
+  },
+  { immediate: true },
+)
 
 function onHandFor(line: SizeLineState) {
   return onHand.entry(line.sizeId)

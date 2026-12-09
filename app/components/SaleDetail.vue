@@ -4,7 +4,7 @@
   tray, line total) and the sale total, with the actions that apply: Edit and Void sale only (no Mark delivered,
   no Mark as pending, no Delete). A bottom sheet on phones, a right-hand slide-over on desktop (detailUi()); an
   overlay, not a page, so the filters/scroll position underneath survive and nothing goes in the address bar
-  (AC60). Print invoice (feature 07) is a link to /sales/:id/invoice on every footer, voided and read-only included. This component only renders and emits: sales.vue owns every dialog the actions open.
+  (AC60). Print invoice (feature 07) is a link to /farm/sales/:id/invoice on every footer, voided and read-only included. This component only renders and emits: sales.vue owns every dialog the actions open.
   `readonly` (opened from the Orders screen on top of an order, feature 05 D10/U2): no actions, one "Open in Sales"
   link to the screen that owns them.
 -->
@@ -159,7 +159,7 @@ const ui = detailUi()
           class="flex shrink-0 gap-3 border-t border-default p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 md:pb-4"
         >
           <UButton
-            :to="`/sales/${sale.id}/invoice`"
+            :to="`/farm/sales/${sale.id}/invoice`"
             color="neutral"
             variant="outline"
             size="xl"
@@ -190,7 +190,7 @@ const ui = detailUi()
             @click="emit('edit', sale)"
           />
           <UButton
-            :to="`/sales/${sale.id}/invoice`"
+            :to="`/farm/sales/${sale.id}/invoice`"
             color="neutral"
             variant="outline"
             size="xl"

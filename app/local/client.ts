@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { ref } from 'vue'
+import type { DiscardMutationResult, FailedOutboxMutation, LocalDataSummary } from '#shared/types/api'
 import type { WorkerRequest, WorkerResponse } from './worker'
 
 function toCloneable<T>(val: T): T {
@@ -13,6 +15,9 @@ function toCloneable<T>(val: T): T {
 }
 
 export class LocalWorkerClient {
+  public readonly opfsLocked = ref(false)
+  public readonly opfsLockRetrying = ref(false)
+
   private worker: Worker | null = null
   private pending = new Map<string, {
     resolve: (value: any) => void
@@ -21,6 +26,16 @@ export class LocalWorkerClient {
   }>()
 
   private initPromise: Promise<void> | null = null
+  private beforeUnloadRegistered = false
+
+  private handleBeforeUnload = () => {
+    try {
+      this.worker?.terminate()
+    }
+    catch {
+      // ignore
+    }
+  }
 
   private send<T = any>(request: WorkerRequest, timeoutMs = 30000): Promise<T> {
     const worker = this.worker
@@ -84,14 +99,10 @@ export class LocalWorkerClient {
         })
 
         // Terminate worker synchronously on page unload so OPFS sync access handles are promptly released
-        window.addEventListener('beforeunload', () => {
-          try {
-            this.worker?.terminate()
-          }
-          catch {
-            // ignore
-          }
-        })
+        if (!this.beforeUnloadRegistered) {
+          this.beforeUnloadRegistered = true
+          window.addEventListener('beforeunload', this.handleBeforeUnload)
+        }
 
         this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
           const { id, ok, data, error } = event.data
@@ -105,6 +116,9 @@ export class LocalWorkerClient {
             handler.resolve(data)
           }
           else {
+            if ((error?.code as string | undefined) === 'OPFS_LOCKED') {
+              this.opfsLocked.value = true
+            }
             handler.reject(error)
           }
         }
@@ -127,8 +141,16 @@ export class LocalWorkerClient {
 
         // Verify with PING directly without calling callWorker / awaiting init()
         this.send({ id: crypto.randomUUID(), type: 'PING' }, 10000)
-          .then(() => resolve())
-          .catch(err => reject(err))
+          .then(() => {
+            this.opfsLocked.value = false
+            resolve()
+          })
+          .catch((err) => {
+            if (err?.code === 'OPFS_LOCKED') {
+              this.opfsLocked.value = true
+            }
+            reject(err)
+          })
       }
       catch (err) {
         console.error('[local-worker] Failed to spawn worker:', err)
@@ -137,6 +159,38 @@ export class LocalWorkerClient {
     })
 
     return this.initPromise
+  }
+
+  async retryOpfsLock(): Promise<boolean> {
+    if (this.opfsLockRetrying.value) return false
+    this.opfsLockRetrying.value = true
+    try {
+      for (const [id, handler] of this.pending.entries()) {
+        clearTimeout(handler.timer)
+        handler.reject(new Error('Worker restarted for OPFS lock retry'))
+        this.pending.delete(id)
+      }
+      try {
+        this.worker?.terminate()
+      }
+      catch {
+        // ignore
+      }
+      this.worker = null
+      this.initPromise = null
+      await this.init()
+      this.opfsLocked.value = false
+      return true
+    }
+    catch (err: any) {
+      if (err?.code === 'OPFS_LOCKED') {
+        this.opfsLocked.value = true
+      }
+      return false
+    }
+    finally {
+      this.opfsLockRetrying.value = false
+    }
   }
 
   async callWorker<T = any>(
@@ -177,12 +231,112 @@ export class LocalWorkerClient {
     return this.callWorker('EXPORT_DATA')
   }
 
-  async importSnapshot(snapshot: any): Promise<{ success: boolean }> {
-    return this.callWorker('IMPORT_SNAPSHOT', snapshot)
+  async importSnapshot(
+    snapshot: any,
+    latestVersion?: number,
+    options?: { preserveOutbox?: boolean, tier?: 'free' | 'premium', ownerUid?: string | null },
+  ): Promise<{ success: boolean }> {
+    return this.callWorker('IMPORT_SNAPSHOT', { snapshot, latestVersion, ...options })
   }
 
-  async getSyncStatus(): Promise<{ syncState: any, pendingOutboxCount: number }> {
+  async clearLocalData(): Promise<{ success: boolean }> {
+    return this.callWorker('CLEAR_LOCAL_DATA')
+  }
+
+  async reconcileFromSnapshot(snapshot: any, latestVersion?: number): Promise<{ success: boolean }> {
+    return this.callWorker('RECONCILE_FROM_SNAPSHOT', { snapshot, latestVersion })
+  }
+
+  async markSnapshotExported(baseVersion: number): Promise<{ success: boolean }> {
+    return this.callWorker('MARK_SNAPSHOT_EXPORTED', { baseVersion })
+  }
+
+  async getSyncStatus(): Promise<{
+    syncState: any
+    pendingOutboxCount: number
+    failedOutboxCount: number
+    needsReconcile: boolean
+  }> {
     return this.callWorker('GET_SYNC_STATUS')
+  }
+
+  async getLocalDataSummary(): Promise<LocalDataSummary> {
+    return this.callWorker('GET_LOCAL_DATA_SUMMARY')
+  }
+
+  async getFailedMutations(): Promise<{ mutations: FailedOutboxMutation[] }> {
+    return this.callWorker('GET_FAILED_MUTATIONS')
+  }
+
+  async retryFailedMutation(id: string): Promise<{ retried: boolean, remainingFailedCount: number }> {
+    return this.callWorker('RETRY_FAILED_MUTATION', { id })
+  }
+
+  async retryAllFailedMutations(): Promise<{ success: boolean }> {
+    return this.callWorker('RETRY_ALL_FAILED_MUTATIONS')
+  }
+
+  async discardFailedMutation(id: string): Promise<DiscardMutationResult> {
+    return this.callWorker('DISCARD_FAILED_MUTATION', { id })
+  }
+
+  async getPendingMutations(limit?: number): Promise<{
+    mutations: Array<{
+      id: string
+      deviceId: string
+      type: string
+      payload: Record<string, any>
+      occurredAt: string
+    }>
+  }> {
+    return this.callWorker('GET_PENDING_MUTATIONS', { limit })
+  }
+
+  async markMutationsProcessed(results: Array<{
+    id: string
+    status: 'applied' | 'conflict_lww' | 'rejected'
+    error?: string
+    code?: string
+    reason?: string | null
+  }>): Promise<{ success: boolean }> {
+    return this.callWorker('MARK_MUTATIONS_PROCESSED', { results })
+  }
+
+  async resetInFlightMutations(): Promise<{ success: boolean }> {
+    return this.callWorker('RESET_IN_FLIGHT_MUTATIONS')
+  }
+
+  async getLastPulledVersion(): Promise<{
+    lastPulledVersion: number
+    lastPulledAt: string | null
+  }> {
+    return this.callWorker('GET_LAST_PULLED_VERSION')
+  }
+
+  async applyRemoteChanges(changes: any[], latestVersion: number): Promise<{
+    appliedCount: number
+    latestVersion: number
+  }> {
+    return this.callWorker('APPLY_REMOTE_CHANGES', { changes, latestVersion })
+  }
+
+  async updateSyncState(patch: {
+    status?: string
+    lastError?: string | null
+    tenantId?: string
+    cloudUrl?: string
+    cloudToken?: string
+    lastPulledVersion?: number
+    lastPulledAt?: string | null
+    lastPushedAt?: string | null
+    needsReconcile?: boolean
+    ownerUid?: string | null
+  }): Promise<{ success: boolean }> {
+    return this.callWorker('UPDATE_SYNC_STATE', patch)
+  }
+
+  async setDeviceId(deviceId: string): Promise<{ deviceId: string }> {
+    return this.callWorker('SET_DEVICE_ID', { deviceId })
   }
 }
 

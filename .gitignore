@@ -46,3 +46,6 @@ test-results/
 
 # Scratch directory (temporary development prototypes & screenshots)
 scratch/
+
+# Storybook static build output
+storybook-static/

@@ -11,8 +11,10 @@ Features are tracked in `docs/features/`. Setup is in `README.md`.
 - `bun run typecheck` / `bun run lint` (`lint:fix`)
 - `bun run test`: runs unit tests (`bun run test:unit`)
 - `bun run test:unit`: Vitest (`bunx vitest run tests/unit/<file>.spec.ts`)
+- `bun run test:storybook`: Vitest browser project executing Storybook story `play` tests in headless Chromium (`bunx vitest run --project storybook app/components/<File>.stories.ts` for targeted runs)
+- `bun run storybook` / `bun run build-storybook`: local Storybook dev server (`:6006`) and static Storybook build
 - `bun run test:e2e`: Playwright specs in `tests/e2e/` (needs `.env` seeded locally)
-- `bun run db:generate:control` / `bun run db:generate:tenant`: Generate Drizzle migrations
+- `bun run db:generate:control` / `bun run db:generate:tenant`: Generate Drizzle migrations. Always pass `-- --name <descriptive_name>` (e.g. `bun run db:generate:control -- --name create_control_admins`). Never use default random superhero slug names.
 - `bun run db:push:control` / `bun run db:push:tenant`: Push Drizzle schema to control / tenant database
 - `bun run provision`: CLI that creates a tenant farm and owner account (`server/cli/provision.ts`)
 - `bun run check:build`: Verifies production build does not leak secret key material
@@ -31,15 +33,16 @@ If the code and the specs disagree once code exists, the code wins. Update the s
 
 ## What it is
 
-A multi-tenant SaaS for egg farms that tracks production, computed inventory, sales (deliveries are one kind of sale), and clients. v1 has a single owner-operator who logs data quickly on a phone. It is an online-only web app with no offline support.
+A multi-tenant SaaS for egg farms that tracks production, computed inventory, sales (deliveries are one kind of sale), and clients. v1 has a single owner-operator who logs data quickly on a phone. It is an offline-first SPA backed by local SQLite WASM in browser OPFS with background cloud sync to Turso.
 
 **Package manager:** **Bun** (`bun install`, `bun run <script>`, `bunx`). Don't use npm, npx, or `package-lock.json`. The app runs on Node at runtime (Nuxt/Nitro, Vercel), and tests use Vitest via `bun run test:unit`.
 
-**Stack:** Nuxt 4 (SPA mode, `ssr: false`) + TypeScript, Nitro server routes, **Firebase Auth** (`nuxt-vuefire` / Firebase Web SDK on client + `firebase-admin` on server), **Turso (libSQL)** + **Drizzle ORM** (database-per-tenant architecture with Control DB + Tenant DBs), hosted on Vercel, UI in Nuxt UI v4 + Tailwind CSS v4.
+**Stack:** Nuxt 4 (hybrid rendering via `routeRules` in `nuxt.config.ts`: `ssr: false` SPA on `/farm/**` and auth screens, `ssr: true` on `/` and `/admin/**`) + TypeScript, Nitro server routes, **Firebase Auth** (`nuxt-vuefire` / Firebase Web SDK on client + `firebase-admin` on server), **Turso (libSQL)** + **Drizzle ORM** (database-per-tenant architecture with Control DB + Tenant DBs), hosted on Vercel, UI in Nuxt UI v4 + Tailwind CSS v4.
 
-**Client-Side Rendering (SPA) & Serverless Model:**
-- **Page rendering is 100% client-side SPA** (`ssr: false` in `nuxt.config.ts`), cached offline via Service Worker (`@vite-pwa/nuxt`). Local reads, mutations, and computed inventory execute directly on-device against client-side SQLite WASM in OPFS via a dedicated Web Worker (`app/local/worker.ts`), providing 0ms startup and full offline operation in barns without cellular connectivity.
-- **Nitro server routes (`server/api/*`)** run as serverless functions on Vercel solely for cloud sync (`/api/sync/*`), account provisioning (`/api/account/*`), and Firebase Auth verification. The server does not perform SSR or hold client state.
+**Hybrid Rendering (Farm SPA + SSR Control Plane) & Serverless Model:**
+- **Farm & auth routes (`/farm/**`, `/login`, `/welcome`, `/forgot-password`, `/no-farm`) run as client-side SPA** (`ssr: false` via `routeRules` in `nuxt.config.ts`), cached offline via Service Worker (`@vite-pwa/nuxt`). Local reads, mutations, and computed inventory execute directly on-device against client-side SQLite WASM in OPFS via a dedicated Web Worker (`app/local/worker.ts`), providing 0ms startup and full offline operation in barns without cellular connectivity.
+- **Landing & Platform Admin routes (`/`, `/admin/**`) use SSR** (`ssr: true` in `nuxt.config.ts`), excluded from the Service Worker `navigateFallback` (`navigateFallbackDenylist: [/^\/admin/, /^\/api/]`).
+- **Nitro server routes (`server/api/*`)** run as serverless functions on Vercel for cloud sync (`/api/sync/*`), account & farm management (`/api/account/*`), platform operator admin (`/api/admin/*`), and Firebase Auth verification.
 
 ## Rules that span the whole system
 
@@ -69,6 +72,7 @@ A multi-tenant SaaS for egg farms that tracks production, computed inventory, sa
 ## UI notes
 
 - Nuxt UI v4 changed significantly from v3. Check current v4 docs (`ui.nuxt.com`) for component names, props, and theming.
+- Before implementing new screens or changing UI, look up existing project components via the `storybook` MCP (`docs-list`, `docs-show`, `stories-find-by-component` when Storybook is running) or `.agents/skills/tamago-design-system/references/component-catalog.md` + colocated `*.stories.ts` files instead of re-inventing primitives.
 - Build screens from Nuxt UI components. Use raw Tailwind classes mainly for layout.
 - Custom components: quantity input/display (trays + loose ↔ eggs), multi-size production entry form, production day-summary card.
 - Navigation has 6 destinations (Dashboard, Production, Orders, Sales, Inventory, Clients): desktop sidebar, mobile bottom bar with 4 tabs + **More** sheet.
@@ -76,8 +80,16 @@ A multi-tenant SaaS for egg farms that tracks production, computed inventory, sa
 ## Antigravity / Gemini Setup (`.agents/`)
 
 ### Subagents workflow
-Subagents reside in `.agents/agents/` (and `.gemini/agents/`). Features are developed by specialized subagents coordinated by the main session:
-Each feature has one shared doc at `docs/features/NN-<name>.md` (copied from `_TEMPLATE.md`), and each role fills in its own section:
+Subagents reside in `.agents/agents/`.
+- **Frontmatter constraint (`model:` field)**: Antigravity's `.agents/agents/*.md` loader strictly validates `model:` against the 4 tier keywords (`inherit`, `flash`, `pro`, `flash_lite`) — setting `model: hydrogen` or `model: gemini-4-hydrogen-*` in frontmatter causes Antigravity to reject and unload the agent.
+- **Role routing & thinking effort (`low` → `xhigh`)**:
+  - `architect` & `security-auditor`: `model: inherit`, `effort: high` (inherits the active session model, e.g. **Gemini 4 Argon** or **Gemini 4 Hydrogen**).
+  - `qa-reviewer`: `model: inherit` (`gemini-4-hydrogen-xhigh` in swarm), `effort: xhigh`.
+  - `backend-dev` & `frontend-dev`: `model: inherit` (`gemini-4-hydrogen-high` in swarm), `effort: high`.
+  - `ux-designer`: `model: inherit` (`gemini-4-hydrogen-medium` in swarm), `effort: medium`.
+  - `product-manager` & `devops`: `model: inherit` (`gemini-4-hydrogen-low` in swarm), `effort: low`.
+
+Features are developed by specialized subagents coordinated by the main session. Each feature has one shared doc at `docs/features/NN-<name>.md` (copied from `_TEMPLATE.md`), and each role fills in its own section:
 
 1. `product-manager`: writes the story, acceptance criteria, and scope (§1–2). Status becomes `draft`.
 2. `ux-designer`: writes flows, mobile and desktop wireframes, states, and copy (§2.5). Skip for features with no UI.

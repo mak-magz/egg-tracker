@@ -1,5 +1,6 @@
 // Isomorphic SQLite schema for tenant databases (used both in browser SQLite-WASM and server libSQL).
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { sql } from 'drizzle-orm'
+import { check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 // --- Farm Settings (Local & Tenant metadata) ---
 export const farmSettings = sqliteTable('farm_settings', {
@@ -231,6 +232,43 @@ export const saleSubmissions = sqliteTable('sale_submissions', {
   updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
 })
 
+// --- Inventory Adjustments ---
+export const inventoryAdjustments = sqliteTable(
+  'inventory_adjustments',
+  {
+    id: text('id').primaryKey(),
+    adjustedOn: text('adjusted_on').notNull(), // ISO calendar date 'YYYY-MM-DD'
+    sizeId: text('size_id')
+      .notNull()
+      .references(() => sizes.id),
+    deltaEggs: integer('delta_eggs').notNull(), // Signed integer; CHECK (delta_eggs != 0)
+    reason: text('reason', {
+      enum: ['damaged', 'spoiled', 'personal_use', 'other', 'recount'],
+    }).notNull(),
+    notes: text('notes'), // Nullable; required non-empty when reason = 'other'
+    voidedAt: text('voided_at'), // One-way ISO date ('YYYY-MM-DD'), matching sales.voidedAt
+    createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+    updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
+  },
+  table => [
+    index('inventory_adjustments_date_idx').on(table.adjustedOn, table.createdAt),
+    index('inventory_adjustments_size_idx').on(table.sizeId),
+    index('inventory_adjustments_voided_idx').on(table.voidedAt),
+    check('inventory_adjustments_delta_chk', sql`${table.deltaEggs} != 0 AND (${table.reason} = 'recount' OR ${table.deltaEggs} < 0)`),
+    check('inventory_adjustments_reason_chk', sql`${table.reason} IN ('damaged', 'spoiled', 'personal_use', 'other', 'recount')`),
+  ],
+)
+
+export const adjustmentSubmissions = sqliteTable('adjustment_submissions', {
+  id: text('id').primaryKey(), // Client submissionId for idempotent create/outbox replay
+  adjustmentId: text('adjustment_id')
+    .notNull()
+    .references(() => inventoryAdjustments.id, { onDelete: 'cascade' }),
+  payloadHash: text('payload_hash').notNull(),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
 // --- Offline Outbox Mutations (Client-side sync queue) ---
 export const outboxMutations = sqliteTable(
   'outbox_mutations',
@@ -253,6 +291,7 @@ export const outboxMutations = sqliteTable(
 export const syncState = sqliteTable('sync_state', {
   id: text('id').primaryKey().default('default'),
   tenantId: text('tenant_id'),
+  ownerUid: text('owner_uid'),
   cloudUrl: text('cloud_url'),
   cloudToken: text('cloud_token'),
   lastPulledVersion: integer('last_pulled_version').notNull().default(0),
@@ -260,15 +299,38 @@ export const syncState = sqliteTable('sync_state', {
   lastPushedAt: text('last_pushed_at'),
   status: text('status', { enum: ['local_only', 'synced', 'syncing', 'error'] }).notNull().default('local_only'),
   lastError: text('last_error'),
+  needsReconcile: integer('needs_reconcile', { mode: 'boolean' }).notNull().default(false),
   updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
 })
+
+// --- Sync Rejections (Non-PII cloud rejection telemetry per tenant) ---
+export const syncRejections = sqliteTable(
+  'sync_rejections',
+  {
+    id: text('id').primaryKey(),
+    mutationId: text('mutation_id').notNull(),
+    deviceId: text('device_id').notNull(),
+    mutationType: text('mutation_type').notNull(),
+    entityRef: text('entity_ref').notNull(),
+    errorCode: text('error_code').notNull(),
+    reason: text('reason'),
+    errorMessage: text('error_message').notNull(),
+    occurredAt: text('occurred_at').notNull(),
+    rejectedAt: text('rejected_at').notNull(),
+    resolvedAt: text('resolved_at'),
+  },
+  table => [
+    index('sync_rejections_unresolved_idx').on(table.resolvedAt, table.rejectedAt),
+    index('sync_rejections_mutation_idx').on(table.mutationId),
+  ],
+)
 
 // --- Cloud Change Log (Authoritative Turso CDC log per tenant) ---
 export const changeLog = sqliteTable(
   'change_log',
   {
     version: integer('version', { mode: 'number' }).primaryKey({ autoIncrement: true }),
-    entityType: text('entity_type').notNull(), // 'sizes' | 'production' | 'clients' | 'sales' | 'sale_lines' | 'orders' | 'order_lines' | 'farm_settings'
+    entityType: text('entity_type').notNull(), // 'sizes' | 'production' | 'clients' | 'sales' | 'sale_lines' | 'orders' | 'order_lines' | 'farm_settings' | 'inventory_adjustments'
     entityId: text('entity_id').notNull(),
     action: text('action', { enum: ['insert', 'update', 'delete'] }).notNull(),
     deviceId: text('device_id').notNull(),
