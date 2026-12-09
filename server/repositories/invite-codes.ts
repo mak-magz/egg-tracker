@@ -65,6 +65,7 @@ export interface CreateInviteCodeInput {
   note?: string
   expiresInDays?: number
   createdByEmail: string
+  skipAuditLog?: boolean
 }
 
 async function controlDb() {
@@ -122,16 +123,18 @@ export async function createInviteCode(input: CreateInviteCodeInput): Promise<Ad
     throw apiError(500, 'internal', 'Failed to generate unique invite code')
   }
 
-  await recordAdminAuditLog({
-    operatorEmail: input.createdByEmail,
-    actionType: 'invite_code_create',
-    targetId: inserted.id,
-    summary: `Created invite code ${inserted.id}`,
-    details: {
-      hasEmailRestriction: Boolean(normalizedEmail),
-      expiresInDays: days,
-    },
-  })
+  if (!input.skipAuditLog) {
+    await recordAdminAuditLog({
+      operatorEmail: input.createdByEmail,
+      actionType: 'invite_code_create',
+      targetId: inserted.id,
+      summary: `Created invite code ${inserted.id}`,
+      details: {
+        hasEmailRestriction: Boolean(normalizedEmail),
+        expiresInDays: days,
+      },
+    })
+  }
 
   return toAdminInviteCodeItem(inserted, null)
 }

@@ -115,3 +115,22 @@ export function defineAdminLoginHandler<T>(
     }
   })
 }
+
+/**
+ * Unauthenticated public entrypoint (e.g. POST /api/public/invite-requests).
+ * Enforces CSRF assertRequestAllowed, Cache-Control: private, no-store, and toApiError mapping.
+ */
+export function definePublicHandler<T>(
+  fn: (event: H3Event<EventHandlerRequest>) => T | Promise<T>,
+) {
+  return defineEventHandler(async (event) => {
+    noStore(event)
+    try {
+      assertRequestAllowed(event)
+      return await fn(event)
+    }
+    catch (e) {
+      throw toApiError(e)
+    }
+  })
+}

@@ -4,6 +4,7 @@ import * as controlSchema from '../db/schema/control'
 import * as tenantSchema from '../db/schema/tenant'
 import { getTursoOrganizationMetrics, testDatabasePing } from '../services/turso-platform'
 import { recordAdminAuditLog } from './admin-audit'
+import { countPendingInviteRequests } from './invite-requests'
 import { apiError } from '../utils/errors'
 import { getFirebaseAdminAuth } from '../utils/auth'
 
@@ -225,6 +226,7 @@ export async function getAdminFleetMetrics() {
 
   const allTenants = await controlDb.select().from(controlSchema.tenants)
   const allMemberships = await controlDb.select().from(controlSchema.memberships)
+  const pendingInviteRequestsCount = await countPendingInviteRequests()
 
   return {
     turso: tursoMetrics,
@@ -233,6 +235,7 @@ export async function getAdminFleetMetrics() {
       totalUsers: allMemberships.length,
       pendingMigrationsCount: 0,
       desyncTenantsCount: 0,
+      pendingInviteRequestsCount,
     },
   }
 }

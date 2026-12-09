@@ -492,3 +492,46 @@ export interface AdminInviteCodeItem {
   createdByEmail: string
   createdAt: string
 }
+
+export type InviteRequestStatus = 'pending' | 'issued' | 'dismissed'
+
+export interface PublicInviteRequestInput {
+  email: string
+  farmName?: string
+  website?: string
+}
+
+export interface PublicInviteRequestResponse {
+  ok: true
+}
+
+export interface AdminInviteRequestItem {
+  id: string
+  email: string
+  farmName: string | null
+  status: InviteRequestStatus
+  createdAt: string
+  reviewedAt: string | null
+  reviewedByEmail: string | null
+  inviteCodeId: string | null
+  inviteCode: string | null
+  inviteExpiresAt: string | null
+  inviteStatus: 'active' | 'redeemed' | 'revoked' | null
+}
+
+export interface AdminInviteRequestsResponse {
+  items: AdminInviteRequestItem[]
+  total: number
+  page: number
+  limit: number
+  pendingCount: number
+}
+
+export interface AdminIssueInviteRequestResponse {
+  request: AdminInviteRequestItem
+  inviteCode: AdminInviteCodeItem
+}
+
+export interface AdminDismissInviteRequestResponse {
+  request: AdminInviteRequestItem
+}

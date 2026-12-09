@@ -90,10 +90,10 @@ describe('server guards', () => {
     expect(forbidden).toEqual([])
   })
 
-  it('(a) every server/api route is wrapped in defineAuthedHandler, defineTenantHandler, defineAdminHandler, or defineAdminLoginHandler', () => {
+  it('(a) every server/api route is wrapped in defineAuthedHandler, defineTenantHandler, defineAdminHandler, defineAdminLoginHandler, or definePublicHandler', () => {
     const offenders = apiFiles.filter((f) => {
       const src = code(f)
-      return !/export\s+default\s+define(?:Authed|Tenant|Admin|AdminLogin)Handler\s*[(<]/.test(src)
+      return !/export\s+default\s+define(?:Authed|Tenant|Admin|AdminLogin|Public)Handler\s*[(<]/.test(src)
         || /\bdefine(?:Cached)?EventHandler\b|\beventHandler\s*\(/.test(src)
     })
     expect(offenders.map(rel)).toEqual([])
@@ -112,6 +112,7 @@ describe('server guards', () => {
       'server/repositories/admin-sync.ts',
       'server/repositories/admin-audit.ts',
       'server/repositories/invite-codes.ts',
+      'server/repositories/invite-requests.ts',
     ])
     const allFiles = [...serverFiles, ...walk(join(ROOT, 'app')), ...walk(join(ROOT, 'shared'))]
     const authOffenders = allFiles.filter(f => /['"]firebase-admin/.test(code(f)) && !allowedAuth.has(rel(f)))
@@ -156,7 +157,7 @@ describe('server guards', () => {
   it('(f) all handler wrappers refuse cross-site writes before touching auth (security audit L1)', () => {
     // Every route is wrapped (rule a), so the check lives once, in the wrappers, ahead of any auth or database work.
     const src = code(join(ROOT, 'server', 'utils', 'handlers.ts'))
-    expect(src.match(/\bassertRequestAllowed\(event\)/g) ?? []).toHaveLength(4)
+    expect(src.match(/\bassertRequestAllowed\(event\)/g) ?? []).toHaveLength(5)
     expect(src).toMatch(/assertRequestAllowed\(event\)\s*\n\s*const \w+ = await requireAuth\(event\)/)
     expect(src).toMatch(/assertRequestAllowed\(event\)\s*\n\s*const tenant = await requireTenant\(event\)/)
     expect(src).toMatch(/assertRequestAllowed\(event\)\s*\n\s*const \w+ = await requireAdmin\(event\)/)
