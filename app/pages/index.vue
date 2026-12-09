@@ -871,7 +871,7 @@ const faqItems = [
 
           <!-- Right Authentic Previews -->
           <div class="grid grid-cols-1 sm:grid-cols-[235px_minmax(0,1fr)] gap-4 items-stretch">
-            <!-- 1. Production Preview -->
+            <!-- 1. Production Preview (ProductionDayCard.vue) -->
             <template v-if="activeFeature === 'production'">
               <div class="rounded-3xl border-4 border-slate-800 dark:border-slate-700 bg-elevated/40 p-3 flex flex-col gap-2">
                 <div class="flex items-center justify-between text-xs font-bold text-highlighted pb-1.5 border-b border-default">
@@ -884,33 +884,82 @@ const faqItems = [
                     + Log
                   </UBadge>
                 </div>
-                <div class="rounded-xl border border-default bg-default p-2.5 space-y-2">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold text-highlighted">Today</span>
-                    <UBadge
-                      color="error"
-                      variant="subtle"
-                      size="xs"
-                    >
-                      Rejects: 1t + 4
-                    </UBadge>
+                <div class="rounded-xl border border-default bg-default overflow-hidden">
+                  <div class="px-2.5 py-2 flex items-center gap-2">
+                    <span class="size-6 rounded-md bg-elevated text-primary flex items-center justify-center shrink-0 text-xs font-extrabold">
+                      ⌄
+                    </span>
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-bold text-highlighted">Today</span>
+                        <UBadge
+                          color="primary"
+                          variant="subtle"
+                          size="xs"
+                        >
+                          Today
+                        </UBadge>
+                      </div>
+                      <div class="mt-1 flex flex-wrap items-center gap-1 tabular-nums">
+                        <span class="text-[10.5px] font-extrabold text-highlighted bg-elevated px-1.5 py-0.5 rounded-md">90t + 16</span>
+                        <UBadge
+                          color="error"
+                          variant="subtle"
+                          size="xs"
+                        >
+                          Rejects: 1t + 4
+                        </UBadge>
+                      </div>
+                    </div>
+                    <span class="text-muted font-bold text-xs">⋮</span>
                   </div>
-                  <div class="space-y-1 text-[11px] tabular-nums">
-                    <div class="flex items-center justify-between px-2 py-1 rounded-lg bg-elevated/60">
-                      <span class="font-semibold text-highlighted">Small</span>
-                      <span class="font-bold text-highlighted">12t + 10</span>
+                  <div class="border-t border-default bg-elevated/40 p-2 space-y-1 text-[10.5px] tabular-nums">
+                    <div class="text-[9px] font-extrabold uppercase tracking-wider text-muted px-0.5">
+                      Collection Breakdown
                     </div>
-                    <div class="flex items-center justify-between px-2 py-1 rounded-lg bg-elevated/60">
-                      <span class="font-semibold text-highlighted">Medium</span>
-                      <span class="font-bold text-highlighted">28t</span>
+                    <div class="flex items-center gap-1.5 bg-default border border-default rounded-lg px-2 py-1">
+                      <strong class="text-highlighted w-12 truncate">Small</strong>
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Good
+                      </UBadge>
+                      <strong class="ms-auto text-highlighted">12t + 10</strong>
                     </div>
-                    <div class="flex items-center justify-between px-2 py-1 rounded-lg bg-elevated/60">
-                      <span class="font-semibold text-highlighted">Large</span>
-                      <span class="font-bold text-highlighted">41t + 6</span>
+                    <div class="flex items-center gap-1.5 bg-default border border-default rounded-lg px-2 py-1">
+                      <strong class="text-highlighted w-12 truncate">Medium</strong>
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Good
+                      </UBadge>
+                      <strong class="ms-auto text-highlighted">28t</strong>
                     </div>
-                    <div class="flex items-center justify-between px-2 py-1 rounded-lg bg-error/10 text-error">
-                      <span class="font-semibold">Rejects</span>
-                      <span class="font-bold">1t + 4</span>
+                    <div class="flex items-center gap-1.5 bg-default border border-default rounded-lg px-2 py-1">
+                      <strong class="text-highlighted w-12 truncate">Large</strong>
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Good
+                      </UBadge>
+                      <strong class="ms-auto text-highlighted">41t + 6</strong>
+                    </div>
+                    <div class="flex items-center gap-1.5 bg-default border border-error/30 rounded-lg px-2 py-1">
+                      <span class="text-muted font-bold w-12">—</span>
+                      <UBadge
+                        color="error"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Reject
+                      </UBadge>
+                      <strong class="ms-auto text-error">1t + 4</strong>
                     </div>
                   </div>
                 </div>
@@ -935,8 +984,20 @@ const faqItems = [
                   </UBadge>
                 </div>
                 <div class="rounded-xl border border-default bg-default overflow-hidden">
-                  <div class="px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span class="text-xs font-bold text-highlighted">Today, Dec 8</span>
+                  <div class="px-3 py-2.5 flex items-center gap-2">
+                    <span class="size-6 rounded-md bg-elevated text-primary flex items-center justify-center shrink-0 text-xs font-extrabold">
+                      ⌄
+                    </span>
+                    <div class="flex items-center gap-1.5 flex-1 min-w-0">
+                      <span class="text-xs font-bold text-highlighted">Today, Dec 8</span>
+                      <UBadge
+                        color="primary"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Today
+                      </UBadge>
+                    </div>
                     <div class="flex items-center gap-1.5 tabular-nums">
                       <span class="text-xs font-extrabold text-highlighted bg-elevated px-2 py-0.5 rounded-md">90t + 16</span>
                       <UBadge
@@ -946,27 +1007,69 @@ const faqItems = [
                       >
                         Rejects: 1t + 4
                       </UBadge>
+                      <span class="text-muted font-bold text-xs px-0.5">⋮</span>
                     </div>
                   </div>
                   <div class="border-t border-default bg-elevated/40 p-2.5 space-y-1.5 text-xs tabular-nums">
-                    <div class="flex items-center justify-between bg-default border border-default rounded-lg px-2.5 py-1.5">
-                      <span class="font-bold text-highlighted">Large</span>
-                      <span class="font-bold text-highlighted">41 trays + 6</span>
+                    <div class="text-[9.5px] font-extrabold uppercase tracking-wider text-muted px-0.5">
+                      Collection Breakdown
                     </div>
-                    <div class="flex items-center justify-between bg-default border border-default rounded-lg px-2.5 py-1.5">
-                      <span class="font-bold text-highlighted">Medium</span>
-                      <span class="font-bold text-highlighted">28 trays</span>
+                    <div class="flex items-center gap-2 bg-default border border-default rounded-lg px-2.5 py-1.5">
+                      <strong class="text-highlighted w-20">Large</strong>
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Good
+                      </UBadge>
+                      <strong class="ms-auto text-highlighted">41 trays, 6 eggs</strong>
                     </div>
-                    <div class="flex items-center justify-between bg-default border border-error/30 rounded-lg px-2.5 py-1.5 text-error">
-                      <span class="font-bold">Rejects</span>
-                      <span class="font-bold">1 tray + 4</span>
+                    <div class="flex items-center gap-2 bg-default border border-default rounded-lg px-2.5 py-1.5">
+                      <strong class="text-highlighted w-20">Medium</strong>
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Good
+                      </UBadge>
+                      <strong class="ms-auto text-highlighted">28 trays</strong>
                     </div>
+                    <div class="flex items-center gap-2 bg-default border border-error/30 rounded-lg px-2.5 py-1.5">
+                      <span class="text-muted font-bold w-20">—</span>
+                      <UBadge
+                        color="error"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        Reject
+                      </UBadge>
+                      <strong class="ms-auto text-error">1 tray, 4 eggs</strong>
+                    </div>
+                  </div>
+                </div>
+                <div class="rounded-xl border border-default bg-default px-3 py-2.5 flex items-center gap-2">
+                  <span class="size-6 rounded-md bg-elevated text-muted flex items-center justify-center shrink-0 text-xs font-extrabold">
+                    ›
+                  </span>
+                  <span class="text-xs font-bold text-highlighted flex-1">Yesterday, Dec 7</span>
+                  <div class="flex items-center gap-1.5 tabular-nums">
+                    <span class="text-xs font-extrabold text-highlighted bg-elevated px-2 py-0.5 rounded-md">88t + 12</span>
+                    <UBadge
+                      color="error"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      Rejects: 22 eggs
+                    </UBadge>
+                    <span class="text-muted font-bold text-xs px-0.5">⋮</span>
                   </div>
                 </div>
               </div>
             </template>
 
-            <!-- 2. Inventory Preview -->
+            <!-- 2. Inventory Preview (InventorySizeCard.vue) -->
             <template v-else-if="activeFeature === 'inventory'">
               <div class="rounded-3xl border-4 border-slate-800 dark:border-slate-700 bg-elevated/40 p-3 flex flex-col gap-2">
                 <div class="flex items-center justify-between text-xs font-bold text-highlighted pb-1.5 border-b border-default">
@@ -974,45 +1077,72 @@ const faqItems = [
                   <span class="text-success tabular-nums">142t + 16</span>
                 </div>
                 <div class="rounded-xl border border-default bg-default p-2.5 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold text-green-600 dark:text-green-400">● Large</span>
+                  <div class="flex items-center justify-between gap-1">
+                    <span
+                      class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-current/25 bg-current/10 text-[11px] font-bold"
+                      :class="sizeColor(2).class"
+                    >
+                      <span class="size-1.5 rounded-full bg-current" />
+                      <span>Large</span>
+                    </span>
                     <UBadge
                       color="success"
                       variant="subtle"
                       size="xs"
                     >
-                      In Stock
+                      ✓ In Stock
                     </UBadge>
                   </div>
-                  <div class="text-lg font-extrabold text-highlighted tabular-nums">
-                    58t + 6
+                  <div>
+                    <div class="text-lg font-extrabold text-highlighted tabular-nums leading-tight">
+                      58t + 6
+                    </div>
+                    <div class="text-[10px] text-muted font-semibold tabular-nums">
+                      1,746 eggs on hand
+                    </div>
                   </div>
-                  <div class="pt-1.5 border-t border-default flex items-center justify-between text-[11px]">
-                    <span class="text-info font-semibold">Owed:</span>
-                    <UBadge
-                      color="info"
-                      variant="subtle"
-                      size="xs"
-                    >
-                      14 trays
-                    </UBadge>
+                  <div class="pt-1.5 border-t border-default space-y-1">
+                    <div class="flex items-center justify-between text-[10.5px]">
+                      <span class="text-info font-semibold">Owed:</span>
+                      <UBadge
+                        color="info"
+                        variant="subtle"
+                        size="xs"
+                      >
+                        14 trays
+                      </UBadge>
+                    </div>
+                    <div class="text-right text-[10px] text-muted font-semibold">
+                      Adjust stock ›
+                    </div>
                   </div>
                 </div>
                 <div class="rounded-xl border border-default bg-default p-2.5 space-y-1.5">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold text-slate-600 dark:text-slate-400">● Jumbo</span>
+                  <div class="flex items-center justify-between gap-1">
+                    <span
+                      class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-current/25 bg-current/10 text-[11px] font-bold"
+                      :class="sizeColor(3).class"
+                    >
+                      <span class="size-1.5 rounded-full bg-current" />
+                      <span>Jumbo</span>
+                    </span>
                     <UBadge
                       color="success"
                       variant="subtle"
                       size="xs"
                     >
-                      In Stock
+                      ✓ In Stock
                     </UBadge>
                   </div>
-                  <div class="text-lg font-extrabold text-highlighted tabular-nums">
-                    18t
+                  <div>
+                    <div class="text-lg font-extrabold text-highlighted tabular-nums leading-tight">
+                      18t
+                    </div>
+                    <div class="text-[10px] text-muted font-semibold tabular-nums">
+                      540 eggs on hand
+                    </div>
                   </div>
-                  <div class="pt-1.5 border-t border-default flex items-center justify-between text-[11px]">
+                  <div class="pt-1.5 border-t border-default flex items-center justify-between text-[10.5px]">
                     <span class="text-info font-semibold">Owed:</span>
                     <UBadge
                       color="error"
@@ -1044,48 +1174,88 @@ const faqItems = [
                     Total: 142t + 16
                   </UBadge>
                 </div>
-                <div class="grid grid-cols-2 gap-2.5">
-                  <div class="rounded-xl border border-default bg-default p-3 space-y-1.5">
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs font-bold text-blue-600 dark:text-blue-400">● Small</span>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div class="rounded-xl border border-default bg-default p-3 space-y-2">
+                    <div class="flex items-center justify-between gap-1">
+                      <span
+                        class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-current/25 bg-current/10 text-[11px] font-bold"
+                        :class="sizeColor(0).class"
+                      >
+                        <span class="size-1.5 rounded-full bg-current" />
+                        <span>Small</span>
+                      </span>
                       <UBadge
                         color="success"
                         variant="subtle"
                         size="xs"
                       >
-                        In Stock
+                        ✓ In Stock
                       </UBadge>
                     </div>
-                    <div class="text-xl font-extrabold text-highlighted tabular-nums">
-                      22t + 10
+                    <div>
+                      <div class="text-xl font-extrabold text-highlighted tabular-nums leading-tight">
+                        22t + 10
+                      </div>
+                      <div class="text-[10.5px] text-muted font-semibold tabular-nums">
+                        670 eggs on hand
+                      </div>
                     </div>
-                    <div class="text-[11px] text-muted tabular-nums">
-                      670 eggs on hand
+                    <div class="pt-2 border-t border-default space-y-1 text-[10.5px]">
+                      <div class="flex items-center justify-between">
+                        <span class="text-muted">Owed:</span>
+                        <strong class="text-muted tabular-nums">0 trays</strong>
+                      </div>
+                      <div class="text-right text-[10px] text-muted font-semibold">
+                        Adjust stock ›
+                      </div>
                     </div>
                   </div>
-                  <div class="rounded-xl border border-default bg-default p-3 space-y-1.5">
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs font-bold text-yellow-600 dark:text-yellow-400">● Medium</span>
+                  <div class="rounded-xl border border-default bg-default p-3 space-y-2">
+                    <div class="flex items-center justify-between gap-1">
+                      <span
+                        class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-current/25 bg-current/10 text-[11px] font-bold"
+                        :class="sizeColor(1).class"
+                      >
+                        <span class="size-1.5 rounded-full bg-current" />
+                        <span>Medium</span>
+                      </span>
                       <UBadge
                         color="success"
                         variant="subtle"
                         size="xs"
                       >
-                        In Stock
+                        ✓ In Stock
                       </UBadge>
                     </div>
-                    <div class="text-xl font-extrabold text-highlighted tabular-nums">
-                      44t
+                    <div>
+                      <div class="text-xl font-extrabold text-highlighted tabular-nums leading-tight">
+                        44t
+                      </div>
+                      <div class="text-[10.5px] text-muted font-semibold tabular-nums">
+                        1,320 eggs on hand
+                      </div>
                     </div>
-                    <div class="text-[11px] text-info font-semibold tabular-nums">
-                      Owed: 10 trays
+                    <div class="pt-2 border-t border-default space-y-1 text-[10.5px]">
+                      <div class="flex items-center justify-between">
+                        <span class="text-info font-semibold">Owed:</span>
+                        <UBadge
+                          color="info"
+                          variant="subtle"
+                          size="xs"
+                        >
+                          10 trays
+                        </UBadge>
+                      </div>
+                      <div class="text-right text-[10px] text-muted font-semibold">
+                        Adjust stock ›
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             </template>
 
-            <!-- 3. Orders Preview -->
+            <!-- 3. Orders Preview (OrdersList.vue) -->
             <template v-else-if="activeFeature === 'orders'">
               <div class="rounded-3xl border-4 border-slate-800 dark:border-slate-700 bg-elevated/40 p-3 flex flex-col gap-2">
                 <div class="flex items-center justify-between text-xs font-bold text-highlighted pb-1.5 border-b border-default">
@@ -1113,7 +1283,7 @@ const faqItems = [
                     Aling Nena Store
                   </div>
                   <div class="text-[11px] text-muted tabular-nums">
-                    Wanted Dec 9 · 14t Large
+                    Wanted Tue, Dec 9 · 14t Large
                   </div>
                   <div class="flex items-center justify-between pt-1">
                     <strong class="text-xs text-highlighted tabular-nums">₱3,010.00</strong>
@@ -1175,20 +1345,36 @@ const faqItems = [
                           Progress
                         </th>
                         <th class="text-right px-3 py-2">
+                          Total
+                        </th>
+                        <th class="text-right px-3 py-2">
                           Status
                         </th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-default tabular-nums">
                       <tr>
-                        <td class="px-3 py-2 font-bold text-highlighted">
-                          #O-0084
+                        <td class="px-3 py-2">
+                          <div class="font-bold text-highlighted">
+                            #O-0084
+                          </div>
+                          <div class="text-[10px] text-muted">
+                            Wanted Dec 9
+                          </div>
                         </td>
                         <td class="px-3 py-2 font-semibold text-highlighted">
                           Aling Nena Store
                         </td>
-                        <td class="px-3 py-2 text-muted">
-                          0 / 14t Large
+                        <td class="px-3 py-2">
+                          <div class="text-muted text-[11px]">
+                            0 / 14t Large
+                          </div>
+                          <div class="h-1.5 rounded-full bg-elevated overflow-hidden mt-1">
+                            <div class="h-full bg-info w-0" />
+                          </div>
+                        </td>
+                        <td class="px-3 py-2 text-right font-bold text-highlighted">
+                          ₱3,010.00
                         </td>
                         <td class="px-3 py-2 text-right">
                           <UBadge
@@ -1201,14 +1387,27 @@ const faqItems = [
                         </td>
                       </tr>
                       <tr>
-                        <td class="px-3 py-2 font-bold text-highlighted">
-                          #O-0083
+                        <td class="px-3 py-2">
+                          <div class="font-bold text-highlighted">
+                            #O-0083
+                          </div>
+                          <div class="text-[10px] text-muted">
+                            Dec 8
+                          </div>
                         </td>
                         <td class="px-3 py-2 font-semibold text-highlighted">
                           San Pedro Bakery
                         </td>
-                        <td class="px-3 py-2 text-info font-semibold">
-                          6t / 16t Medium
+                        <td class="px-3 py-2">
+                          <div class="text-info font-semibold text-[11px]">
+                            6t / 16t Medium
+                          </div>
+                          <div class="h-1.5 rounded-full bg-elevated overflow-hidden mt-1">
+                            <div class="h-full bg-info w-[38%]" />
+                          </div>
+                        </td>
+                        <td class="px-3 py-2 text-right font-bold text-highlighted">
+                          ₱3,120.00
                         </td>
                         <td class="px-3 py-2 text-right">
                           <UBadge
@@ -1217,6 +1416,39 @@ const faqItems = [
                             size="xs"
                           >
                             Partial
+                          </UBadge>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="px-3 py-2">
+                          <div class="font-bold text-highlighted">
+                            #O-0082
+                          </div>
+                          <div class="text-[10px] text-muted">
+                            Wanted Dec 10
+                          </div>
+                        </td>
+                        <td class="px-3 py-2 font-semibold text-highlighted">
+                          Lipa Market Stall
+                        </td>
+                        <td class="px-3 py-2">
+                          <div class="text-muted text-[11px]">
+                            0 / 20t Jumbo
+                          </div>
+                          <div class="h-1.5 rounded-full bg-elevated overflow-hidden mt-1">
+                            <div class="h-full bg-info w-0" />
+                          </div>
+                        </td>
+                        <td class="px-3 py-2 text-right font-bold text-highlighted">
+                          ₱4,600.00
+                        </td>
+                        <td class="px-3 py-2 text-right">
+                          <UBadge
+                            color="success"
+                            variant="subtle"
+                            size="xs"
+                          >
+                            Confirmed
                           </UBadge>
                         </td>
                       </tr>
@@ -1417,16 +1649,24 @@ const faqItems = [
                         <th class="text-right px-3 py-2">
                           Status
                         </th>
+                        <th class="w-6 px-2 py-2" />
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-default tabular-nums">
                       <tr>
                         <td class="px-3 py-2">
-                          <div class="font-bold text-highlighted">
-                            Aling Nena Store
-                          </div>
-                          <div class="text-[10px] text-muted">
-                            Default: ₱215.00 / tray
+                          <div class="flex items-center gap-2">
+                            <span class="size-6 rounded-full bg-primary/15 text-primary text-[10px] font-bold flex items-center justify-center shrink-0">
+                              AN
+                            </span>
+                            <div>
+                              <div class="font-bold text-highlighted">
+                                Aling Nena Store
+                              </div>
+                              <div class="text-[10px] text-muted">
+                                Default: ₱215.00 / tray
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td class="px-3 py-2 text-muted">
@@ -1441,14 +1681,24 @@ const faqItems = [
                             Active
                           </UBadge>
                         </td>
+                        <td class="px-2 py-2 text-muted font-bold text-center">
+                          ⋮
+                        </td>
                       </tr>
                       <tr>
                         <td class="px-3 py-2">
-                          <div class="font-bold text-highlighted">
-                            San Pedro Bakery
-                          </div>
-                          <div class="text-[10px] text-muted">
-                            Default: ₱195.00 / tray
+                          <div class="flex items-center gap-2">
+                            <span class="size-6 rounded-full bg-primary/15 text-primary text-[10px] font-bold flex items-center justify-center shrink-0">
+                              SP
+                            </span>
+                            <div>
+                              <div class="font-bold text-highlighted">
+                                San Pedro Bakery
+                              </div>
+                              <div class="text-[10px] text-muted">
+                                Default: ₱195.00 / tray
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td class="px-3 py-2 text-muted">
@@ -1462,6 +1712,41 @@ const faqItems = [
                           >
                             Active
                           </UBadge>
+                        </td>
+                        <td class="px-2 py-2 text-muted font-bold text-center">
+                          ⋮
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="px-3 py-2">
+                          <div class="flex items-center gap-2">
+                            <span class="size-6 rounded-full bg-primary/15 text-primary text-[10px] font-bold flex items-center justify-center shrink-0">
+                              LM
+                            </span>
+                            <div>
+                              <div class="font-bold text-highlighted">
+                                Lipa Market Stall
+                              </div>
+                              <div class="text-[10px] text-muted">
+                                Default: ₱230.00 / tray
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td class="px-3 py-2 text-muted">
+                          —
+                        </td>
+                        <td class="px-3 py-2 text-right">
+                          <UBadge
+                            color="success"
+                            variant="subtle"
+                            size="xs"
+                          >
+                            Active
+                          </UBadge>
+                        </td>
+                        <td class="px-2 py-2 text-muted font-bold text-center">
+                          ⋮
                         </td>
                       </tr>
                     </tbody>
