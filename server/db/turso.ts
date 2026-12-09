@@ -185,6 +185,17 @@ export async function initControlDbSchema(client: LibSqlClient): Promise<void> {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS invite_requests (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      farm_name TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      invite_code_id TEXT REFERENCES invite_codes(id) ON DELETE SET NULL,
+      reviewed_by_email TEXT,
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS admins_user_id_key ON admins (user_id)`,
     `CREATE INDEX IF NOT EXISTS admins_email_idx ON admins (email)`,
     `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_at_idx ON admin_audit_logs (created_at)`,
@@ -192,6 +203,10 @@ export async function initControlDbSchema(client: LibSqlClient): Promise<void> {
     `CREATE UNIQUE INDEX IF NOT EXISTS invite_codes_code_key ON invite_codes (code)`,
     `CREATE INDEX IF NOT EXISTS invite_codes_status_idx ON invite_codes (status)`,
     `CREATE INDEX IF NOT EXISTS invite_codes_created_at_idx ON invite_codes (created_at)`,
+    `CREATE INDEX IF NOT EXISTS invite_requests_status_idx ON invite_requests (status)`,
+    `CREATE INDEX IF NOT EXISTS invite_requests_created_at_idx ON invite_requests (created_at)`,
+    `CREATE INDEX IF NOT EXISTS invite_requests_email_idx ON invite_requests (email)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS invite_requests_pending_email_key ON invite_requests (email) WHERE status = 'pending'`,
   ], 'write'))
 
   try {

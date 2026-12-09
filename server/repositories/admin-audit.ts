@@ -15,6 +15,8 @@ export type AdminActionType
     | 'operator_login'
     | 'invite_code_create'
     | 'invite_code_revoke'
+    | 'invite_request_issue'
+    | 'invite_request_dismiss'
 
 export interface RecordAdminAuditEntry {
   operatorEmail: string

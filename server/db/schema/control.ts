@@ -1,4 +1,5 @@
 // Control DB schema (Turso main database): maps Firebase Auth users to tenants and their isolated Turso DBs.
+import { sql } from 'drizzle-orm'
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 export const tenants = sqliteTable('tenants', {
@@ -71,6 +72,8 @@ export const adminAuditLogs = sqliteTable(
         'operator_login',
         'invite_code_create',
         'invite_code_revoke',
+        'invite_request_issue',
+        'invite_request_dismiss',
       ],
     }).notNull(),
     targetId: text('target_id').notNull(), // Tenant ID or User UID
@@ -107,6 +110,32 @@ export const inviteCodes = sqliteTable(
   ],
 )
 
+export const inviteRequests = sqliteTable(
+  'invite_requests',
+  {
+    id: text('id').primaryKey(),
+    /** Normalized lowercase, trimmed requester email */
+    email: text('email').notNull(),
+    /** Optional farm name provided by the requester (trimmed, max 120 chars) */
+    farmName: text('farm_name'),
+    status: text('status', { enum: ['pending', 'issued', 'dismissed'] }).notNull().default('pending'),
+    /** Linked single-use invite code once issued */
+    inviteCodeId: text('invite_code_id').references(() => inviteCodes.id, { onDelete: 'set null' }),
+    reviewedByEmail: text('reviewed_by_email'),
+    reviewedAt: text('reviewed_at'),
+    createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+    updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
+  },
+  table => [
+    index('invite_requests_status_idx').on(table.status),
+    index('invite_requests_created_at_idx').on(table.createdAt),
+    index('invite_requests_email_idx').on(table.email),
+    uniqueIndex('invite_requests_pending_email_key')
+      .on(table.email)
+      .where(sql`${table.status} = 'pending'`),
+  ],
+)
+
 export type ControlTenantRow = typeof tenants.$inferSelect
 export type ControlMembershipRow = typeof memberships.$inferSelect
 export type ControlAdminRow = typeof admins.$inferSelect
@@ -115,3 +144,5 @@ export type ControlAdminAuditLogRow = typeof adminAuditLogs.$inferSelect
 export type NewControlAdminAuditLogRow = typeof adminAuditLogs.$inferInsert
 export type ControlInviteCodeRow = typeof inviteCodes.$inferSelect
 export type NewControlInviteCodeRow = typeof inviteCodes.$inferInsert
+export type ControlInviteRequestRow = typeof inviteRequests.$inferSelect
+export type NewControlInviteRequestRow = typeof inviteRequests.$inferInsert
