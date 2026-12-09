@@ -79,3 +79,29 @@ export const WithPendingMigrationsBadge: Story = {
     await expect(args['onUpdate:tab']).toHaveBeenCalledWith('tenants')
   },
 }
+
+export const WithPendingInviteRequestsBadge: Story = {
+  decorators: [
+    withStorybookSetup(() => {
+      const metrics = {
+        ...STORY_ADMIN_METRICS,
+        fleet: {
+          ...STORY_ADMIN_METRICS.fleet,
+          pendingInviteRequestsCount: 4,
+        },
+      }
+      setStorybookAdminData({ adminMetrics: metrics })
+      useAdmin().metrics.value = metrics
+    }),
+  ],
+  args: {
+    'tab': 'invite-requests',
+    'onUpdate:tab': fn(),
+  },
+  play: async ({ canvas, args }) => {
+    await expect(canvas.getByRole('button', { name: 'Invite Requests (4)' })).toBeInTheDocument()
+    const overviewBtn = canvas.getByRole('button', { name: 'Overview' })
+    await userEvent.click(overviewBtn)
+    await expect(args['onUpdate:tab']).toHaveBeenCalledWith('overview')
+  },
+}

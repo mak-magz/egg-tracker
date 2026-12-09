@@ -18,6 +18,7 @@ export interface AdminMetricsResponse {
     totalUsers: number
     pendingMigrationsCount: number
     desyncTenantsCount: number
+    pendingInviteRequestsCount: number
   }
 }
 
@@ -243,6 +244,39 @@ export interface AdminInviteCodesResponse {
   limit: number
 }
 
+export type InviteRequestStatus = 'pending' | 'issued' | 'dismissed'
+
+export interface AdminInviteRequestItem {
+  id: string
+  email: string
+  farmName: string | null
+  status: InviteRequestStatus
+  createdAt: string
+  reviewedAt: string | null
+  reviewedByEmail: string | null
+  inviteCodeId: string | null
+  inviteCode: string | null
+  inviteExpiresAt: string | null
+  inviteStatus: AdminInviteCodeStatus | null
+}
+
+export interface AdminInviteRequestsResponse {
+  items: AdminInviteRequestItem[]
+  total: number
+  page: number
+  limit: number
+  pendingCount: number
+}
+
+export interface AdminIssueInviteRequestResponse {
+  request: AdminInviteRequestItem
+  inviteCode: AdminInviteCodeItem
+}
+
+export interface AdminDismissInviteRequestResponse {
+  request: AdminInviteRequestItem
+}
+
 export function useAdmin() {
   const accessDenied = useState<boolean>('admin:accessDenied', () => false)
   const metrics = useState<AdminMetricsResponse | null>('admin:metrics', () => null)
@@ -269,6 +303,16 @@ export function useAdmin() {
   const inviteCodesStatus = useState<'all' | AdminInviteCodeStatus>('admin:inviteCodesStatus', () => 'all')
   const inviteCodesLoading = ref(false)
   const inviteCodesError = ref<string | null>(null)
+
+  const inviteRequests = useState<AdminInviteRequestItem[]>('admin:inviteRequests', () => [])
+  const inviteRequestsTotal = useState<number>('admin:inviteRequestsTotal', () => 0)
+  const inviteRequestsPendingCount = useState<number>('admin:inviteRequestsPendingCount', () => 0)
+  const inviteRequestsPage = useState<number>('admin:inviteRequestsPage', () => 1)
+  const inviteRequestsLimit = useState<number>('admin:inviteRequestsLimit', () => 20)
+  const inviteRequestsStatus = useState<'all' | InviteRequestStatus>('admin:inviteRequestsStatus', () => 'pending')
+  const inviteRequestsSearch = useState<string>('admin:inviteRequestsSearch', () => '')
+  const inviteRequestsLoading = ref(false)
+  const inviteRequestsError = ref<string | null>(null)
 
   const users = useState<AdminUserItem[]>('admin:users', () => [])
   const usersTotal = useState<number>('admin:usersTotal', () => 0)
@@ -625,6 +669,69 @@ export function useAdmin() {
     }
   }
 
+  async function fetchInviteRequests(
+    page = inviteRequestsPage.value,
+    limit = inviteRequestsLimit.value,
+    status = inviteRequestsStatus.value,
+    search = inviteRequestsSearch.value,
+  ) {
+    inviteRequestsPage.value = page
+    inviteRequestsLimit.value = limit
+    inviteRequestsStatus.value = status
+    inviteRequestsSearch.value = search
+    inviteRequestsLoading.value = true
+    inviteRequestsError.value = null
+    try {
+      const q = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+        status,
+      })
+      if (search.trim()) q.set('search', search.trim())
+      const res = await adminFetch<AdminInviteRequestsResponse>(`/api/admin/invite-requests?${q.toString()}`)
+      inviteRequests.value = res.items
+      inviteRequestsTotal.value = res.total
+      inviteRequestsPendingCount.value = res.pendingCount
+      inviteRequestsPage.value = res.page ?? page
+      inviteRequestsLimit.value = res.limit ?? limit
+      if (metrics.value) {
+        metrics.value.fleet.pendingInviteRequestsCount = res.pendingCount
+      }
+    }
+    catch {
+      inviteRequestsError.value = 'Failed to load invite requests'
+    }
+    finally {
+      inviteRequestsLoading.value = false
+    }
+  }
+
+  async function issueInviteRequest(id: string, input?: { expiresInDays?: number, note?: string }): Promise<AdminIssueInviteRequestResponse> {
+    const res = await adminFetch<AdminIssueInviteRequestResponse>(`/api/admin/invite-requests/${encodeURIComponent(id)}/issue`, {
+      method: 'POST',
+      body: input ?? {},
+    })
+    inviteRequests.value = inviteRequests.value.map(item => (item.id === id ? res.request : item))
+    inviteRequestsPendingCount.value = Math.max(0, inviteRequestsPendingCount.value - 1)
+    if (metrics.value) {
+      metrics.value.fleet.pendingInviteRequestsCount = Math.max(0, metrics.value.fleet.pendingInviteRequestsCount - 1)
+    }
+    return res
+  }
+
+  async function dismissInviteRequest(id: string): Promise<AdminDismissInviteRequestResponse> {
+    const res = await adminFetch<AdminDismissInviteRequestResponse>(`/api/admin/invite-requests/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: {},
+    })
+    inviteRequests.value = inviteRequests.value.map(item => (item.id === id ? res.request : item))
+    inviteRequestsPendingCount.value = Math.max(0, inviteRequestsPendingCount.value - 1)
+    if (metrics.value) {
+      metrics.value.fleet.pendingInviteRequestsCount = Math.max(0, metrics.value.fleet.pendingInviteRequestsCount - 1)
+    }
+    return res
+  }
+
   return {
     accessDenied,
     metrics,
@@ -649,6 +756,18 @@ export function useAdmin() {
     fetchInviteCodes,
     createInviteCode,
     revokeInviteCode,
+    inviteRequests,
+    inviteRequestsTotal,
+    inviteRequestsPendingCount,
+    inviteRequestsPage,
+    inviteRequestsLimit,
+    inviteRequestsStatus,
+    inviteRequestsSearch,
+    inviteRequestsLoading,
+    inviteRequestsError,
+    fetchInviteRequests,
+    issueInviteRequest,
+    dismissInviteRequest,
     users,
     usersTotal,
     usersLoading,

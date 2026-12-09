@@ -22,10 +22,16 @@ async function handleSignOut() {
 }
 
 const pendingMigrations = computed(() => admin.metrics.value?.fleet.pendingMigrationsCount ?? 0)
+const pendingInviteRequests = computed(() => admin.metrics.value?.fleet.pendingInviteRequestsCount ?? 0)
 
 const tabs = computed(() => [
   { id: 'overview', label: 'Overview', icon: 'i-lucide-layout-dashboard' },
   { id: 'tenants', label: 'Tenants', icon: 'i-lucide-building-2' },
+  {
+    id: 'invite-requests',
+    label: pendingInviteRequests.value > 0 ? `Invite Requests (${pendingInviteRequests.value})` : 'Invite Requests',
+    icon: 'i-lucide-inbox',
+  },
   { id: 'users', label: 'Auth Users', icon: 'i-lucide-users' },
   {
     id: 'migrations',

@@ -35,12 +35,13 @@ Check this catalog before proposing new components in **§2.5 UX design** or **�
 - **Inventory (`/farm/inventory`)**: `InventoryTotalCard.vue` (total on-hand + informational `Owed on open orders`), `InventorySizeCard.vue` (per-size on-hand, `Short by`, `Inactive size` badge, `Adjust` quick action), `InventoryAdjustSheet.vue` (`sheetUi(480)` + `useSheetKeyboard`, `Log loss` / `Recount stock` modes), `InventoryAdjustmentList.vue` (`useElementSize` table/cards + `Show voided` switch), `InventoryAdjustVoidDialog.vue` (centered `UModal` void confirmation).
 - **Clients (`/farm/clients`)**: `ClientsToolbar.vue`, `ClientsList.vue`, `ClientStatusBadge.vue`, `ClientRowMenu.vue`, `ClientForm.vue` + `ClientFormOverlay.vue` (`sheetUi(420)`).
 - **Settings (`/farm/settings`)**: `SettingsSection.vue`, `SizesManager.vue`, `SizeRow.vue`, `SizeNameForm.vue`, `ArchiveSizeDialog.vue`, `ArchivedSizesCard.vue`.
+- **Public Landing (`/`, `/pricing`, `/privacy`, `/terms`)**: `layouts/landing.vue`, `landing/InviteRequestForm.vue` (public email + optional farm name form with Zod validation, honeypot, `429` & offline/error states), `landing/LandingPhonePreview.vue` (interactive barnside Log Production phone preview for Hero simulator).
 
 ## 4. Platform Admin Console (`app/components/admin/`)
 
 - **Shell & Guard**: `AdminNavShell.vue`, `AdminAccessDenied.vue`, `AdminTablePagination.vue` (`UPagination` + `Showing X–Y of Z` + `Rows per page`, responsive stack below `md`).
-- **Tabs**: `AdminOverviewTab.vue`, `AdminTenantsTab.vue` (Farms + Invite Codes), `AdminUsersTab.vue`, `AdminAuditLogsTab.vue`, `AdminSyncTelemetryTab.vue`, `AdminMigrationsTab.vue`.
-- **Modals & Drawers**: `AdminTenantProvisionModal.vue`, `AdminTenantDrawer.vue`, `AdminUserTransferModal.vue`, `AdminSyncInspectorDrawer.vue`.
+- **Tabs**: `AdminOverviewTab.vue`, `AdminTenantsTab.vue` (Farms + Invite Codes), `AdminInviteRequestsTab.vue` (Cloud Sync invite requests queue with status filters, search, one-click issue & dismiss), `AdminUsersTab.vue`, `AdminAuditLogsTab.vue`, `AdminSyncTelemetryTab.vue`, `AdminMigrationsTab.vue`.
+- **Modals & Drawers**: `AdminTenantProvisionModal.vue`, `AdminTenantDrawer.vue`, `AdminUserTransferModal.vue`, `AdminSyncInspectorDrawer.vue`, `AdminInviteCodeReadyModal.vue` (`sheetUi(480)` post-issuance code + Copy + `mailto:` modal).
 
 ## 5. UX Composables & Copy Modules
 

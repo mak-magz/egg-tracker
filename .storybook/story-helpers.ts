@@ -352,6 +352,7 @@ export const STORY_ADMIN_METRICS: AdminMetricsResponse = {
     totalUsers: 24,
     pendingMigrationsCount: 2,
     desyncTenantsCount: 1,
+    pendingInviteRequestsCount: 0,
   },
 }
 

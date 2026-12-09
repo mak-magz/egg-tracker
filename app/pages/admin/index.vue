@@ -7,6 +7,7 @@ definePageMeta({
 
 useHead({
   title: 'Control Plane · Tamago Admin',
+  meta: [{ name: 'robots', content: 'noindex, nofollow' }],
 })
 
 const route = useRoute()
@@ -47,6 +48,7 @@ onMounted(() => {
       >
         <AdminOverviewTab v-if="currentTab === 'overview'" />
         <AdminTenantsTab v-else-if="currentTab === 'tenants'" />
+        <AdminInviteRequestsTab v-else-if="currentTab === 'invite-requests'" />
         <AdminUsersTab v-else-if="currentTab === 'users'" />
         <AdminMigrationsTab v-else-if="currentTab === 'migrations'" />
         <AdminSyncTelemetryTab v-else-if="currentTab === 'sync'" />

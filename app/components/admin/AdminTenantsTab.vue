@@ -143,19 +143,7 @@ function formatDate(iso: string | null): string {
 }
 
 function buildMailtoHref(item: AdminInviteCodeItem): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const appUrl = origin ? `${origin}/welcome` : ''
-  const subject = 'Your Tamago Egg Farm Cloud Invite Code'
-  const lines = [
-    'Hello,',
-    '',
-    'Here is your invite code to activate your Tamago cloud farm account:',
-    `Invite Code: ${item.code}`,
-    ...(appUrl ? ['', `Get started here: ${appUrl}`] : []),
-    ...(item.expiresAt ? [`Expires: ${formatDate(item.expiresAt)}`] : []),
-  ]
-  const recipient = item.email ? encodeURIComponent(item.email) : ''
-  return `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join('\n'))}`
+  return buildInviteMailtoHref(item)
 }
 
 function openInviteModal() {
