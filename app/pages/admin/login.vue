@@ -9,6 +9,7 @@ definePageMeta({
 
 useHead({
   title: 'Operator Sign In · Tamago Control Plane',
+  meta: [{ name: 'robots', content: 'noindex, nofollow' }],
 })
 
 const route = useRoute()

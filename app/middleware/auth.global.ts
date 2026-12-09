@@ -16,6 +16,10 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return
   }
 
+  // Public marketing & legal pages never touch cookies, local worker, or /api/me
+  // (`/welcome` is SPA onboarding and still participates in the owner-lock / onboarded checks below)
+  if (to.meta.auth === 'public' && to.path !== '/welcome') return
+
   const level = to.meta.auth ?? 'farm'
   const { isFree, getAuthToken } = useTier()
   const hint = useSessionHint()
@@ -25,7 +29,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   if (isFree.value) {
     const isClient = Boolean(import.meta.client) || (!import.meta.server && typeof window !== 'undefined')
     // Owner-Lock Gate: block Free-mode access to /farm/* and /welcome when OPFS belongs to a cloud account
-    if (isClient && (to.path === '/welcome' || (level !== 'guest' && level !== 'public'))) {
+    if (isClient && (to.path === '/welcome' || level !== 'guest')) {
       try {
         const summary = await localWorker.getLocalDataSummary()
         if (summary?.ownerUid) {
@@ -47,7 +51,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
       return
     }
 
-    if (level === 'guest' || level === 'public') {
+    if (level === 'guest') {
       return
     }
 
@@ -67,7 +71,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   if (isFree.value) {
     // Terminal Firebase refresh error reverted tier to free and signed out stale cached user
     clear()
-    if (level !== 'guest' && level !== 'public') {
+    if (level !== 'guest') {
       return navigateTo(loginLocation(to.fullPath, true), { replace: true })
     }
     return
@@ -86,7 +90,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   // 3. Settle session
   const result = await ensure()
 
-  if (result === 'unauthenticated' && level !== 'guest' && level !== 'public') {
+  if (result === 'unauthenticated' && level !== 'guest') {
     if (!token && import.meta.client) {
       try {
         const summary = await localWorker.getLocalDataSummary()

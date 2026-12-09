@@ -73,7 +73,10 @@ watch(() => route.path, () => {
 
 // Pages that aren't nav destinations (the 404) set `definePageMeta({ title })`; none is highlighted.
 const title = computed(() => activeItem.value?.title ?? route.meta.title ?? 'Tamago')
-useHead({ title: computed(() => `${title.value} · Tamago`) })
+useHead({
+  title: computed(() => `${title.value} · Tamago`),
+  meta: [{ name: 'robots', content: 'noindex, nofollow' }],
+})
 // A page that sets its own subtitle (Clients: "5 customers") declares `ownSubtitle` in its page meta, so the server and
 // the client's first render agree: no subtitle until the page has set one (utils/shell-subtitle.ts).
 const { override: subtitleOverride } = useShellSubtitle()

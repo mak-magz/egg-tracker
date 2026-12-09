@@ -52,6 +52,11 @@ const securityHeaders: Record<string, string> = {
   ...(isProd ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 }
 
+const noIndexHeaders: Record<string, string> = {
+  ...securityHeaders,
+  'X-Robots-Tag': 'noindex, nofollow',
+}
+
 export default defineNuxtConfig({
   // @nuxt/ui registers @nuxt/fonts, @nuxt/icon and @nuxtjs/color-mode itself.
   // Don't add them here; configure them through `fonts`, `icon` and `colorMode`.
@@ -105,7 +110,6 @@ export default defineNuxtConfig({
       title: 'Tamago',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
-        { name: 'robots', content: 'noindex, nofollow' },
       ],
       link: [
         { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
@@ -126,22 +130,26 @@ export default defineNuxtConfig({
     // Default security headers across all routes
     '/**': { headers: securityHeaders },
 
+    // 0. Public crawlable SSR marketing & legal routes
+    '/': { ssr: true },
+    '/pricing': { ssr: true },
+    '/privacy': { ssr: true },
+    '/terms': { ssr: true },
+
     // 1. Client-Side SPA execution for farm operational barnside tools & local SQLite WASM
-    '/farm/**': { ssr: false },
+    '/farm/**': { ssr: false, headers: noIndexHeaders },
 
     // 2. Client-Side SPA execution for public auth & onboarding screens
-    '/login': { ssr: false },
-    '/welcome': { ssr: false },
-    '/forgot-password': { ssr: false },
-    '/no-farm': { ssr: false },
+    '/login': { ssr: false, headers: noIndexHeaders },
+    '/welcome': { ssr: false, headers: noIndexHeaders },
+    '/forgot-password': { ssr: false, headers: noIndexHeaders },
+    '/no-farm': { ssr: false, headers: noIndexHeaders },
+    '/auth/**': { ssr: false, headers: noIndexHeaders },
 
     // 3. Dynamic Server-Side Rendered (SSR) Operator Control Plane
     '/admin/**': {
       ssr: true,
-      headers: {
-        ...securityHeaders,
-        'X-Robots-Tag': 'noindex, nofollow',
-      },
+      headers: noIndexHeaders,
     },
 
     // 4. Backward-compatible 307 temporary redirects for legacy un-namespaced routes
@@ -251,7 +259,14 @@ export default defineNuxtConfig({
     },
     workbox: {
       navigateFallback: '/farm',
-      navigateFallbackDenylist: [/^\/admin/, /^\/api/],
+      navigateFallbackAllowlist: [
+        /^\/farm(?:\/|$)/,
+        /^\/login(?:\/|$)/,
+        /^\/welcome(?:\/|$)/,
+        /^\/forgot-password(?:\/|$)/,
+        /^\/no-farm(?:\/|$)/,
+        /^\/auth(?:\/|$)/,
+      ],
       globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2,wasm}'],
     },
   },
